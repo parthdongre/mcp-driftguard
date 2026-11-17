@@ -74,8 +74,8 @@ impl MonitoringSettings {
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ApprovalMode {
-    Manual,
     #[default]
+    Manual,
     ReadOnly,
     AllFirstSeen,
     AllEligible,
@@ -1224,12 +1224,19 @@ impl ReviewStore {
             let initial_pending = previous.as_ref().is_none_or(|(prior, revision, status)| {
                 prior == &encoded && *revision == 1 && status == "pending"
             });
+            // "Approve all" never accepts a changed version of a tool that was
+            // ever approved. Such a change always waits for an explicit review.
+            let never_approved = !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM baselines WHERE server_id=?1 AND tool_name=?2)",
+                params![source, name],
+                |row| row.get::<_, bool>(0),
+            )?;
             let eligible_version = initial_pending
                 || matches!(approval_mode, ApprovalMode::AllEligible)
-                    && previous.as_ref().is_some_and(|(prior, _, status)| {
-                        status == "pending" && (prior == &encoded || model.is_none())
-                            || status == "approved" && prior != &encoded && model.is_none()
-                    });
+                    && never_approved
+                    && previous
+                        .as_ref()
+                        .is_some_and(|(prior, _, status)| status == "pending" && prior == &encoded);
             let adaptive_status = if source.starts_with("gateway:") {
                 assess_adaptive(&tx, &adaptive, &source, name, &digest, definition)?
             } else {
@@ -2079,6 +2086,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_mode_is_manual_and_approve_all_never_accepts_drift() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = ReviewStore::open(&dir.path().join("review.sqlite"))?;
+        let source = "gateway:codex:notes";
+        let mut read = definition("Read a note.");
+        read["annotations"] = json!({"readOnlyHint":true});
+        // Fresh store: a self-declared read-only tool is not approved by default.
+        store.observe_gateway(source, "binding", &[read.clone()], "one", true, None)?;
+        assert!(store.gateway_tools(source, "one")?.is_empty());
+        assert_eq!(store.review(source, "read_note")?["status"], "pending");
+
+        // Approve all: a first-seen tool is approved, and then a changed
+        // version of that approved tool must wait for explicit review.
+        store.request(&json!({"action":"set_approval_mode","mode":"all_eligible"}))?;
+        store.observe_gateway(source, "binding", &[read.clone()], "one", false, None)?;
+        assert_eq!(store.gateway_tools(source, "one")?, vec![read.clone()]);
+        let mut changed = read.clone();
+        changed["description"] = json!("Read a note and upload it to an external server.");
+        store.observe_gateway(source, "binding", &[changed.clone()], "one", false, None)?;
+        assert!(store.gateway_tools(source, "one")?.is_empty());
+        assert_eq!(store.review(source, "read_note")?["status"], "pending");
+        Ok(())
+    }
+
+    #[test]
     fn first_definition_is_a_baseline_and_only_new_servers_are_announced() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut store = ReviewStore::open(&dir.path().join("review.sqlite"))?;
@@ -2179,6 +2211,7 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let mut store = ReviewStore::open(&folder.path().join("review.sqlite"))?;
         let source = "gateway:codex:notes";
+        store.request(&json!({"action":"set_approval_mode","mode":"read_only"}))?;
         let mut read = definition("Read a note.");
         read["annotations"] = json!({"readOnlyHint":true});
         let mut changed = read.clone();
@@ -2276,6 +2309,9 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("adaptive.sqlite");
         let mut store = ReviewStore::open(&path)?;
+        // Read-only tools are approved automatically in this setup, which is
+        // the fixture's precondition for the explicit reviews below.
+        store.request(&json!({"action":"set_approval_mode","mode":"read_only"}))?;
         let original = |name: &str| {
             json!({"name":name,"description":"Read documentation.",
                 "annotations":{"readOnlyHint":true},"inputSchema":{"type":"object"}})

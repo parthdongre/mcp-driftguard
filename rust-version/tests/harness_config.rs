@@ -379,7 +379,6 @@ fn standalone_gateway_registers_a_route_before_any_harness_connects() {
             ["tool_name"],
         "read_sample"
     );
-
     let mut gateway = Command::new(engine)
         .args([
             "--db",
@@ -418,13 +417,22 @@ fn standalone_gateway_registers_a_route_before_any_harness_connects() {
     )["result"]
         .is_object());
     rpc_gateway(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    // Default approval mode is manual, so the sample needs an explicit review.
+    // The attached route is the harness-specific source, not the direct one.
+    let reviewed = request(serde_json::json!({"action":"review",
+        "server_id":"gateway:cursor:sample","tool_name":"read_sample"}));
+    let approved = request(serde_json::json!({"action":"approve",
+        "server_id":"gateway:cursor:sample","tool_name":"read_sample",
+        "expected_sha256":reviewed["data"]["sha256"],
+        "expected_revision":reviewed["data"]["revision"]}));
+    assert_eq!(approved["ok"], true, "{approved}");
     let result = rpc_gateway(
         serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
         "params":{"name":"read_sample","arguments":{}}}),
     );
     assert_eq!(
-        result["result"]["content"][0]["text"],
-        "DriftGuard live integration check\n"
+        result["result"]["content"][0]["text"], "DriftGuard live integration check\n",
+        "{result}"
     );
     drop(input);
     assert!(gateway.wait().unwrap().success());
