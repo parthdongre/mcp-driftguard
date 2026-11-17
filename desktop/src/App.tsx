@@ -13,6 +13,7 @@ import { HarnessHelpers } from './HarnessHelpers';
 import type { HelpersReport } from './HarnessHelpers';
 import { catalogLabel } from './catalog-connections';
 import { ConnectionGraph } from './ConnectionGraph';
+import { HarnessStatus } from './HarnessStatus';
 import { McpActivity } from './McpActivity';
 import { ApprovalSettings, McpSettings, readGraphPreferences } from './McpSettings';
 import { Sentinel } from './Sentinel';
@@ -54,6 +55,7 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [approvalError, setApprovalError] = useState('');
   const [notice, setNotice] = useState('');
   const [definitionAlerts, setDefinitionAlerts] = useState<DefinitionAlerts>({ unread: 0, latest: null });
   const [alertBusy, setAlertBusy] = useState(false);
@@ -194,7 +196,7 @@ export default function App() {
     return () => { active = false; clearTimeout(timer); };
   }, [demo, native, monitoring?.discovery_enabled, monitoring?.discovery_seconds, syncCatalogs]);
   useEffect(() => {
-    if (!native || demo || page !== 'graph') return;
+    if (!native || demo || (page !== 'graph' && page !== 'overview')) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     setGraphLoading(true);
@@ -214,7 +216,7 @@ export default function App() {
       } finally {
         if (active) {
           setGraphLoading(false);
-          timer = setTimeout(() => { void poll(); }, 1000);
+          timer = setTimeout(() => { void poll(); }, page === 'graph' ? 1000 : 5000);
         }
       }
     };
@@ -346,8 +348,8 @@ export default function App() {
     if (busy) return;
     const decision = approval ?? currentReview;
     if (!decision) return;
-    if (action === 'approve' && !approval) { setApproval(decision); return; }
-    setBusy(true); setError('');
+    if (action === 'approve' && !approval) { setApprovalError(''); setApproval(decision); return; }
+    setBusy(true); setError(''); setApprovalError('');
     try {
       const tool = { server_id: decision.server_id, tool_name: decision.tool_name };
       if (action === 'block_tool' || action === 'unblock_tool' || action === 'block_tool_all' || action === 'unblock_tool_all') {
@@ -369,7 +371,17 @@ export default function App() {
         : action === 'release_quarantine' ? 'Quarantine released. This version needs review.'
           : `${demo ? 'Demo decision' : 'Decision'} saved: ${status}.`);
       await reload();
-    } catch (failure) { setError(failure instanceof Error ? failure.message : 'The decision could not be saved.'); }
+    } catch (failure) {
+      const message = failure instanceof Error ? failure.message : 'The decision could not be saved.';
+      if (approval) {
+        // Show the error inside the dialog, where the user is looking.
+        setApprovalError(message);
+        // A stale review means the version changed. Reload it so the dialog shows the current one.
+        if (/stale|no longer|reload/i.test(message)) await reload();
+      } else {
+        setError(message);
+      }
+    }
     finally { setBusy(false); }
   };
   const startDemo = (destination: Page = 'overview') => { setDemo(new DemoWorkspace()); setSelectedKey(''); setActivityTool(null); setCatalogFilters(emptyCatalogFilters); setReviewView('definition'); setPage(destination); setNotice('Guided demo opened. All observations and decisions are isolated fixtures.'); };
@@ -426,6 +438,7 @@ export default function App() {
 
         {page === 'overview' ? <>
           <section className="panel compact-panel"><Disclosure title={demo ? 'Demonstration workspace' : 'Protection scope'} level={2}><p>{demo ? 'A real deterministic detector trace, presented as an isolated learning scenario.' : workspace.overview.scope}</p><p>{demo ? 'Fixture mode' : 'Review workspace'}</p></Disclosure></section>
+          {demo ? null : <HarnessStatus routes={graphRoutes} onSetup={() => setPage('connections')} />}
           <div className="stats-grid">{[['Definition sources', workspace.overview.servers], ['Observed tools', workspace.overview.tools], ['Needs review', workspace.overview.pending], ['Quarantined', workspace.overview.quarantined]].map(([label, value]) => <div className="stat" key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
           <div className="overview-split">
             <section className="panel"><div className="section-heading"><h2>Review queue <span className="number-label">{pending.length}</span></h2><button className="text-button" onClick={() => setPage('review')}>View all <Icon name="arrow" size={15} /></button></div>
@@ -540,7 +553,7 @@ export default function App() {
         <footer className="page-footer"><span><Icon name="lock" size={12} />Local workspace · No telemetry</span><span>Definitions describe claims. Runtime behavior requires separate verification.</span></footer>
       </main>
     </div>
-    {approval ? <Dialog title="Approve this exact version?" onClose={() => { if (!busy) setApproval(null); }}><div className="approval-context"><span className={`badge ${approval.classification === 'C3' ? 'danger' : 'warning'}`}>{approval.classification ? `${approval.classification} · ${classLabels[approval.classification]}` : 'First observation'}</span><h3>{approval.tool_name}</h3><p>This trusts the observed definition for <strong>{approval.server_id}</strong>. Future changes are evaluated against this approval.</p><p className="small muted">Approval is not a verification of server runtime behavior. Review the source and requested capabilities independently.</p><code>{approval.sha256}</code></div><div className="dialog-actions"><button className="button subtle" disabled={busy} onClick={() => setApproval(null)}>Cancel</button><button className="button primary" disabled={busy} onClick={() => void decide('approve')}>{busy ? 'Saving…' : demo ? 'Approve fixture version' : 'Approve reviewed version'}</button></div></Dialog> : null}
+    {approval ? <Dialog title="Approve this exact version?" onClose={() => { if (!busy) { setApproval(null); setApprovalError(''); } }}>{approvalError ? <div className="error-banner" role="alert"><Icon name="alert" size={18} /><span>{approvalError}</span></div> : null}<div className="approval-context"><span className={`badge ${approval.classification === 'C3' ? 'danger' : 'warning'}`}>{approval.classification ? `${approval.classification} · ${classLabels[approval.classification]}` : 'First observation'}</span><h3>{approval.tool_name}</h3><p>This trusts the observed definition for <strong>{approval.server_id}</strong>. Future changes are evaluated against this approval.</p><p className="small muted">Approval is not a verification of server runtime behavior. Review the source and requested capabilities independently.</p><code>{approval.sha256}</code></div><div className="dialog-actions"><button className="button subtle" disabled={busy} onClick={() => setApproval(null)}>Cancel</button><button className="button primary" disabled={busy} onClick={() => void decide('approve')}>{busy ? 'Saving…' : demo ? 'Approve fixture version' : 'Approve reviewed version'}</button></div></Dialog> : null}
     {exportOpen ? <Dialog title="Export an audit summary" wide onClose={() => setExportOpen(false)}><p className="dialog-copy">This summary includes event types and timestamps. Definitions, arguments, reasons, identities, and event details are omitted. Inspect it before sharing.</p><textarea className="export-preview" readOnly value={safeAuditExport(events, !!demo)} aria-label="Audit summary preview" /><div className="dialog-actions"><button className="button subtle" onClick={() => setExportOpen(false)}>Close</button><button className="button primary" onClick={() => downloadText('driftguard-audit-summary.json', safeAuditExport(events, !!demo))}><Icon name="download" size={15} />Download JSON</button></div></Dialog> : null}
   </div>;
 }

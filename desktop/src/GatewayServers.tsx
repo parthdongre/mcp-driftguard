@@ -29,7 +29,8 @@ interface Server {
 export function GatewayServers({ onChanged }: { onChanged: () => void }) {
   const harnesses = [['codex', 'Codex'], ['claude', 'Claude Code'], ['cursor', 'Cursor'],
     ['antigravity', 'Antigravity'], ['gemini', 'Gemini CLI'], ['opencode', 'OpenCode'], ['vscode', 'VS Code / Copilot']];
-  const [harness, setHarness] = useState('codex');
+  // One harness choice per server row, so changing one row does not change the others.
+  const [harnessByServer, setHarnessByServer] = useState<Record<string, string>>({});
   const [launchCommand, setLaunchCommand] = useState('');
   const [servers, setServers] = useState<Server[]>([]);
   const [name, setName] = useState('');
@@ -144,7 +145,7 @@ export function GatewayServers({ onChanged }: { onChanged: () => void }) {
     </div>
     {servers.length ? <ul className="managed-harness-list">{servers.map(server =>
       <li key={server.server_id}>
-        <div><strong>{server.server_id}</strong><span>{server.state === 'catalog_ready' ? 'Protected on gateway routes' : gatewayState(server.state)}</span>
+        <div><strong>{server.server_id}</strong><span>{server.state === 'catalog_ready' ? 'Routed through DriftGuard' : gatewayState(server.state)}</span>
           <Disclosure title="Harness configuration">
             <p>Add this stdio entry to your client’s MCP settings and open a new session.</p>
             <pre>{JSON.stringify({ command: server.command, args: server.args }, null, 2)}</pre>
@@ -152,13 +153,13 @@ export function GatewayServers({ onChanged }: { onChanged: () => void }) {
         </div>
         <div className="managed-harness-actions">
           <label className="mcp-setting-toggle">Harness
-            <select aria-label={`Harness for ${server.server_id}`} value={harness} disabled={busy}
-              onChange={event => setHarness(event.target.value)}>
+            <select aria-label={`Harness for ${server.server_id}`} value={harnessByServer[server.server_id] ?? 'codex'} disabled={busy}
+              onChange={event => setHarnessByServer(current => ({ ...current, [server.server_id]: event.target.value }))}>
               {harnesses.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </select>
           </label>
           <button className="button subtle" disabled={busy} onClick={() => void run(() => request({
-            action: 'link_gateway_server', server_id: server.server_id, harness,
+            action: 'link_gateway_server', server_id: server.server_id, harness: harnessByServer[server.server_id] ?? 'codex',
           }), 'Gateway added to the selected harness. Open a new harness session.')}>Add to harness</button>
           <button className="button subtle" disabled={busy} onClick={() => void testConnection(server.server_id)}>Test connection</button>
           <button className="button subtle" disabled={busy} onClick={() => void run(() => request({
