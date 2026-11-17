@@ -156,18 +156,75 @@ export function ApprovalSettings() {
   };
   return <section className="panel compact-panel"><Disclosure title="Automatic MCP approvals" level={2}>
     <div className="mcp-settings">
-      <label className="mcp-setting-toggle">First-seen tools
+      <label className="mcp-setting-toggle">Tool approval policy
         <select value={mode ?? ''} disabled={!mode || busy}
           onChange={event => void save(event.target.value as ApprovalMode)}>
           {!mode ? <option value="">Loading…</option> : null}
           <option value="read_only">Approve declared read-only tools</option>
+          <option value="all_eligible">Approve all eligible tools</option>
           <option value="all_first_seen">Approve all compatible first-seen tools</option>
           <option value="manual">Require manual approval</option>
         </select>
       </label>
-      <p>The policy applies during the next catalog check on managed routes. The all-tools option includes tools that can make changes. Existing approvals remain in effect.</p>
-      <p>Changed definitions follow the configured decision model or go to review. Blocks and quarantine take precedence.</p>
+      <p>Approve all eligible tools covers existing and new definitions on managed routes, including tools that can make changes.</p>
+      <p>Blocks, denials, and quarantines take precedence.</p>
       {message ? <p role="status">{message}</p> : null}
+      <AdaptiveQuarantineSettings />
     </div>
   </Disclosure></section>;
+}
+
+interface QuarantineCalibration {
+  enabled: boolean;
+  block_across_harnesses: boolean;
+  feedback: number;
+  validation: number;
+  true_positive: number;
+  false_positive: number;
+  threshold: number | null;
+}
+
+function AdaptiveQuarantineSettings() {
+  const [policy, setPolicy] = useState<QuarantineCalibration | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let mounted = true;
+    void request<QuarantineCalibration>({ action: 'adaptive_quarantine' }).then(value => {
+      if (mounted) setPolicy(value);
+    }).catch(() => { if (mounted) setError('Could not load automatic quarantine.'); });
+    return () => { mounted = false; };
+  }, []);
+
+  const save = async (enabled: boolean, blockAcrossHarnesses?: boolean) => {
+    setSaving(true);
+    setError('');
+    try {
+      setPolicy(await request<QuarantineCalibration>({
+        action: 'set_adaptive_quarantine', enabled, block_across_harnesses: blockAcrossHarnesses,
+      }));
+    } catch {
+      setError('Could not save automatic quarantine.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return <fieldset>
+    <legend>Automatic quarantine</legend>
+    <label className="mcp-setting-toggle"><input type="checkbox" checked={policy?.enabled ?? false}
+      disabled={!policy || saving} onChange={event => void save(event.target.checked)} />
+      Quarantine high-risk changes on gateway routes</label>
+    <label className="mcp-setting-toggle"><input type="checkbox" checked={policy?.block_across_harnesses ?? false}
+      disabled={!policy?.enabled || saving} onChange={event => void save(true, event.target.checked)} />
+      Block across harnesses when both risk checks match</label>
+    <p>The shared block requires a change that directs the client to bypass security controls and disclose credentials externally.</p>
+    {policy ? <p>
+      {policy.threshold === null
+        ? `Built-in rules are available while the local model calibrates. ${policy.feedback} labeled reviews collected.`
+        : `Local model calibrated on ${policy.validation} held-out reviews. ${policy.true_positive} flagged and ${policy.false_positive} false positives in that sample.`}
+    </p> : null}
+    {error ? <p role="alert">{error}</p> : null}
+  </fieldset>;
 }

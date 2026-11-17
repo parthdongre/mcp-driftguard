@@ -25,6 +25,7 @@ struct Connection {
     timeout: Duration,
     limit: usize,
     token: Option<String>,
+    oauth: bool,
 }
 
 pub struct HttpPeer {
@@ -44,7 +45,14 @@ pub struct HttpPeer {
 enum Credential {
     None,
     Environment(String),
-    Vault { source: String, endpoint: String },
+    Vault {
+        source: String,
+        endpoint: String,
+    },
+    OAuth {
+        store: crate::oauth::GrantStore,
+        grant_id: uuid::Uuid,
+    },
 }
 
 impl Credential {
@@ -53,6 +61,16 @@ impl Credential {
             Self::None => return Ok(None),
             Self::Environment(name) => std::env::var(name).ok(),
             Self::Vault { source, endpoint } => crate::credentials::read(source, endpoint)?,
+            Self::OAuth { store, grant_id } => {
+                let access = store.access()?;
+                if access.grant_id != *grant_id {
+                    return Err(ReviewError(
+                        "HTTP connection authorization changed or expired. Reconnect.",
+                    )
+                    .into());
+                }
+                Some(access.token)
+            }
         }
         .ok_or(ReviewError(
             "The configured bearer credential is unavailable.",
@@ -67,7 +85,12 @@ impl Credential {
 }
 
 impl HttpPeer {
+    #[cfg(test)]
     pub fn open(config: &Value) -> Result<Self> {
+        Self::open_for_gateway(config, None)
+    }
+
+    pub(crate) fn open_for_gateway(config: &Value, db: Option<&std::path::Path>) -> Result<Self> {
         let fields = config
             .as_object()
             .ok_or(ReviewError("Expected an HTTP profile object."))?;
@@ -80,6 +103,7 @@ impl HttpPeer {
                     | "protocol_version"
                     | "auth_token_env"
                     | "use_os_vault"
+                    | "use_oauth"
                     | "allow_insecure_loopback"
                     | "timeout_seconds"
                     | "max_message_bytes"
@@ -115,6 +139,7 @@ impl HttpPeer {
                 .ok_or(ReviewError("Unsupported HTTP protocol version."))?,
         };
         let use_os_vault = bool_field(config, "use_os_vault")?;
+        let use_oauth = bool_field(config, "use_oauth")?;
         let token_env = match config.get("auth_token_env") {
             None | Some(Value::Null) => None,
             Some(value) => Some(
@@ -125,18 +150,39 @@ impl HttpPeer {
                     .to_owned(),
             ),
         };
-        let credential = match (use_os_vault, token_env) {
-            (true, Some(_)) => {
-                return Err(ReviewError("Choose one source for the bearer credential.").into())
+        let (credential, token, binding_id) = if use_oauth {
+            if use_os_vault || token_env.is_some() {
+                return Err(ReviewError("Choose one source for the bearer credential.").into());
             }
-            (true, None) => Credential::Vault {
-                source: source.to_owned(),
-                endpoint: original_endpoint.to_owned(),
-            },
-            (false, Some(name)) => Credential::Environment(name),
-            (false, None) => Credential::None,
+            let db = db.ok_or(ReviewError("OAuth requires a registered gateway route."))?;
+            let store = crate::oauth::GrantStore::new(db, source, original_endpoint);
+            let access = store.access()?;
+            (
+                Credential::OAuth {
+                    store,
+                    grant_id: access.grant_id,
+                },
+                Some(access.token),
+                Some(format!("oauth:{}", access.grant_id)),
+            )
+        } else {
+            let credential = match (use_os_vault, token_env) {
+                (true, Some(_)) => {
+                    return Err(ReviewError("Choose one source for the bearer credential.").into())
+                }
+                (true, None) => Credential::Vault {
+                    source: source.to_owned(),
+                    endpoint: original_endpoint.to_owned(),
+                },
+                (false, Some(name)) => Credential::Environment(name),
+                (false, None) => Credential::None,
+            };
+            let token = credential.read()?;
+            let digest = token
+                .as_ref()
+                .map(|token| format!("{:x}", Sha256::digest(token.as_bytes())));
+            (credential, token, digest)
         };
-        let token = credential.read()?;
         let timeout = match config.get("timeout_seconds") {
             None => Duration::from_secs(15),
             Some(value) => value
@@ -155,11 +201,8 @@ impl HttpPeer {
         )?;
         let tools = limit_field(config, "max_tools", 1000, 1, 10_000)?;
         let pages = limit_field(config, "max_pages", 100, 1, 1000)?;
-        let digest = token
-            .as_ref()
-            .map(|token| format!("{:x}", Sha256::digest(token.as_bytes())));
         let binding =
-            json!({"endpoint": original_endpoint, "protocol": version, "token_sha256": digest});
+            json!({"endpoint": original_endpoint, "protocol": version, "token_sha256": binding_id});
         let identity = format!("{:x}", Sha256::digest(serde_json::to_vec(&binding)?));
         Ok(Self {
             source: source.to_owned(),
@@ -172,6 +215,7 @@ impl HttpPeer {
                 timeout,
                 limit,
                 token,
+                oauth: use_oauth,
             },
             session: None,
             sequence: 0,
@@ -204,7 +248,14 @@ impl HttpPeer {
     }
 
     pub fn verify(&self) -> Result<()> {
-        if self.closed || self.credential.read()? != self.connection.token {
+        let changed = match &self.credential {
+            Credential::OAuth { store, grant_id } => {
+                store.verify(*grant_id)?;
+                false
+            }
+            _ => self.credential.read()? != self.connection.token,
+        };
+        if self.closed || changed {
             return Err(ReviewError(
                 "HTTP connection authorization changed or expired. Reconnect.",
             )
@@ -299,6 +350,20 @@ impl HttpPeer {
         headers: Vec<(String, String)>,
     ) -> Result<Option<Value>> {
         self.verify()?;
+        if let Credential::OAuth { store, grant_id } = &self.credential {
+            let (store, grant_id) = (store.clone(), *grant_id);
+            self.connection.token = tokio::task::spawn_blocking(move || {
+                Credential::OAuth { store, grant_id }
+                    .read()
+                    .map_err(|error| {
+                        error
+                            .downcast::<ReviewError>()
+                            .map_or(FAILED, |error| error.0)
+                    })
+            })
+            .await?
+            .map_err(ReviewError)?;
+        }
         let body = serde_json::to_vec(message)?;
         if body.len() > self.connection.limit {
             return Err(ReviewError("HTTP request exceeds the message size limit.").into());
@@ -474,17 +539,23 @@ impl Exchange {
             return Err(ReviewError(FAILED).into());
         }
         // Each POST uses a fresh connection. ureq can retry only a pooled socket.
+        let oauth = connection.oauth;
+        let deadline = self.deadline;
         let agent = ureq::AgentBuilder::new()
             .redirects(0)
             .try_proxy_from_env(false)
             .max_idle_connections(0)
             .timeout(remaining)
             .resolver(move |host: &str| {
-                let addresses = host.to_socket_addrs()?;
-                if Instant::now() >= self.deadline {
+                let addresses = if oauth {
+                    crate::oauth::resolve_public(host)?
+                } else {
+                    host.to_socket_addrs()?.collect()
+                };
+                if Instant::now() >= deadline {
                     return Err(std::io::ErrorKind::TimedOut.into());
                 }
-                Ok(addresses.collect())
+                Ok(addresses)
             })
             .build();
         let mut request = agent

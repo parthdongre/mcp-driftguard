@@ -202,3 +202,70 @@ p { line-height: 1.5; }
   .review-workspace { min-height: 380px; }
   .review-actions { flex-wrap: wrap; }
 }
+
+@font-face {
+  font-family: "Instrument Sans";
+  src: url("./fonts/instrument-sans.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Source Serif 4";
+  src: url("./fonts/source-serif-4.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("./fonts/ibm-plex-mono.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+
+/* Graphite workspace with editorial titles and terminal-style tool labels. */
+:root {
+  font-family: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --heading-font: "Source Serif 4", Georgia, serif;
+  --code-font: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Consolas, monospace;
+  letter-spacing: 0;
+  --bg: #151618;
+  --sidebar: #101113;
+  --surface: #1c1d20;
+  --surface-hover: #252831;
+  --border: #333740;
+  --border-soft: #2b2e35;
+  --text: #eeeff2;
+  --muted: #aeb4bf;
+  --subtle: #939baa;
+  --accent: #a9c7ff;
+  --accent-bg: #1b2c4c;
+  --primary: #23467d;
+  --primary-text: #f4f7ff;
+  color: var(--text);
+  background: var(--sidebar);
+}
+:root[data-theme="light"] {
+  --accent: #23467d;
+  --accent-bg: #e2ecfb;
+  --primary: #23467d;
+  --primary-text: #fff;
+}
+.page-heading h1, .brand strong {
+  font-family: var(--heading-font);
+  font-weight: 500;
+}
+.page-heading h1 { font-size: clamp(30px, 3.4vw, 42px); letter-spacing: -.045em; }
+.brand strong { font-size: 22px; letter-spacing: -.04em; }
+code, pre, .mono, .graph-current-call span:last-child { font-family: var(--code-font); }
+.sidebar { padding-top: 27px; }
+.button.primary { border-color: color-mix(in srgb, var(--accent) 32%, var(--primary)); }
+.activity-filters { display: flex; gap: 6px; flex-wrap: wrap; padding: 0 18px 14px; }
+.activity-filters button[aria-pressed="true"] { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); }
+.mcp-activity-list .text-button { display: block; }
+.gateway-diagnostic { padding: 14px 16px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.gateway-diagnostic details { margin-top: 8px; }
+.gateway-diagnostic ul { max-height: 240px; overflow: auto; padding-left: 22px; }
+.gateway-diagnostic li { padding: 3px 0; overflow-wrap: anywhere; }

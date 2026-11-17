@@ -97,7 +97,24 @@ impl Client {
     }
 
     fn detected(self, home_dir: &Path) -> bool {
-        self.executable_names().iter().any(|name| on_path(name))
+        self.executable_names().iter().any(|name| {
+            on_path(name)
+                || [
+                    home_dir.join(".local/bin"),
+                    home_dir.join(".cargo/bin"),
+                    PathBuf::from("/opt/homebrew/bin"),
+                    PathBuf::from("/usr/local/bin"),
+                ]
+                .iter()
+                .any(|dir| executable(&dir.join(name)))
+        }) || (cfg!(target_os = "macos")
+            && self == Self::Codex
+            && [
+                PathBuf::from("/Applications"),
+                home_dir.join("Applications"),
+            ]
+            .iter()
+            .any(|dir| executable(&dir.join("ChatGPT.app/Contents/Resources/codex-cli/bin/codex"))))
             || self.application().is_some_and(|app| {
                 if cfg!(target_os = "macos") {
                     let name = format!("{app}.app");
@@ -400,17 +417,20 @@ fn on_path(name: &str) -> bool {
                     .iter()
                     .any(|ext| dir.join(format!("{name}.{ext}")).is_file())
             } else {
-                let file = dir.join(name);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    file.metadata()
-                        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-                }
-                #[cfg(not(unix))]
-                file.is_file()
+                executable(&dir.join(name))
             }
         })
+}
+
+fn executable(file: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    file.is_file()
 }
 
 fn path_text(path: &Path) -> Result<&str> {
@@ -703,6 +723,30 @@ pub(crate) fn routed_codex_names(db: &Path) -> Result<Vec<String>> {
         .unwrap_or_default())
 }
 
+pub(crate) fn gateway_only_entries(
+    db: &Path,
+    workspace: &Path,
+    occupied: &std::collections::BTreeSet<String>,
+) -> Result<(Vec<Value>, Vec<Value>)> {
+    let (home, isolated) = home()?;
+    let target = Client::Codex.config_path(&home, isolated);
+    let Some(current) = read_text(&target, LIMIT)? else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let saved = codex_routes(db)?;
+    let original = saved
+        .as_ref()
+        .and_then(|saved| (saved.target == target).then_some(&saved.original));
+    config::gateway_only_entries(
+        &current,
+        original.map(String::as_str),
+        &home,
+        db,
+        workspace,
+        occupied,
+    )
+}
+
 pub(crate) fn lock_codex_route(db: &Path, name: &str) -> Result<(File, Value)> {
     let lock = connection_lock(&routes_path(db))?;
     lock.lock_shared()?;
@@ -832,7 +876,11 @@ pub fn run(db: &Path, mut args: impl Iterator<Item = OsString>) -> Result<Value>
     let client = Client::parse(name.to_str().unwrap_or_default())?;
     match action {
         "route" | "restore" if client == Client::Codex && args.next().is_none() => {
-            return route_codex(&db, action == "restore");
+            let result = route_codex(&db, action == "restore")?;
+            if action == "route" {
+                crate::review::ReviewStore::open(&db)?.set_harness_connected(client.id(), true)?;
+            }
+            return Ok(result);
         }
         "connect" => {
             let profile = PathBuf::from(
@@ -840,10 +888,16 @@ pub fn run(db: &Path, mut args: impl Iterator<Item = OsString>) -> Result<Value>
                     .ok_or(ReviewError("Choose a gateway profile."))?,
             );
             if args.next().is_none() {
-                return connect(&db, client, &profile);
+                let result = connect(&db, client, &profile)?;
+                crate::review::ReviewStore::open(&db)?.set_harness_connected(client.id(), true)?;
+                return Ok(result);
             }
         }
-        "disconnect" if args.next().is_none() => return disconnect(&db, client),
+        "disconnect" if args.next().is_none() => {
+            let result = disconnect(&db, client)?;
+            crate::review::ReviewStore::open(&db)?.set_harness_connected(client.id(), false)?;
+            return Ok(result);
+        }
         _ => {}
     }
     Err(ReviewError("Unexpected coding harness command arguments.").into())

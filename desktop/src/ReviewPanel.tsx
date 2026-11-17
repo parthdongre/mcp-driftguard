@@ -45,6 +45,9 @@ export function ReviewPanel({ review, catalogTool, sourceLabel, onDecision, busy
   const quarantined = review.quarantine_active ?? review.status === 'quarantined';
   const catalogOnly = review.server_id.startsWith('harness:');
   const hosted = review.server_id === 'harness:codex:codex_apps';
+  const model = review.model_decision;
+  const block = review.block_policy;
+  const reasons = block?.reasons ?? (model?.reasons?.length ? model.reasons : review.reasons);
   return <div className="review-detail">
     <div className="detail-heading"><div><h2>{review.tool_name}</h2>
       <p className="review-source">{sourceLabel || review.server_id}</p>
@@ -55,9 +58,14 @@ export function ReviewPanel({ review, catalogTool, sourceLabel, onDecision, busy
     <Disclosure title="Version details" className="review-disclosure"><p>{review.server_id}</p><div className="review-meta"><span>Revision {review.revision ?? '—'}</span><span>{formatTime(review.observed_at)}</span>
       <span className="mono" title={review.sha256}>SHA-256 {review.sha256.slice(0, 12)}…</span><span>{statusLabel(review.status)}</span></div></Disclosure>
     <Disclosure title="Review evidence" className="review-disclosure">
-      {review.model_decision ? <p>Model {review.model_decision.id} recommended {statusLabel(review.model_decision.action).toLowerCase()}.
-        {' '}Risk score {review.model_decision.score.toFixed(3)}.</p> : null}
-      {review.reasons?.length || !review.model_decision ? <ul>{(review.reasons?.length ? review.reasons : ['No automated evidence is available.']).map(reason => <li key={reason}>{reason}</li>)}</ul> : null}
+      {block ? <p>{block.scope === 'all_routes' ? 'Blocked across managed harnesses.' : 'Blocked on this gateway route.'}
+        {block.trigger_route ? ` Detected on ${block.trigger_route}.` : ''}</p> : model ? <p>
+        {model.action === 'blocked_all' ? 'Automatic policy recorded a cross-harness block.' :
+          model.method === 'policy_rule' ? 'Automatic quarantine rule matched.' :
+          model.method === 'policy_review' ? 'Automatic policy flagged this change for review.' :
+            `Model ${model.id} recommended ${statusLabel(model.action).toLowerCase()}. Risk score ${model.score.toFixed(3)}.`}
+      </p> : null}
+      {reasons?.length || (!model && !block) ? <ul>{(reasons?.length ? reasons : ['No automated evidence is available.']).map(reason => <li key={reason}>{reason}</li>)}</ul> : null}
       {capabilities.length ? <div className="capability-chips">{capabilities.map(([key, values]) => <span key={key}>{key.replaceAll('_', ' ')}: {(values as string[]).join(', ')}</span>)}</div> : null}
       <p className="small muted">Capability signals are inferred from definitions. They do not verify what the server actually executes.</p>
     </Disclosure>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { request } from './bridge';
 import { formatTime } from './review-utils';
-import type { AuditEvent, GraphRoute, ToolDefinition } from './types';
+import type { AuditEvent, BlockPolicyEvidence, GraphRoute, ToolDefinition } from './types';
 import { Dialog } from './Dialog';
 import './sentinel.css';
 
@@ -22,8 +22,9 @@ export interface SentinelCall {
 
 const reasons: Record<string, string> = {
   server_stopped: 'The server was stopped across managed routes.',
-  tool_blocked: 'A tool block prevented dispatch.',
-  version_not_approved: 'This session lacked approval for the current tool definition.',
+  tool_blocked: 'DriftGuard blocked this tool before it reached the provider.',
+  version_not_approved: 'The gateway requires approval for the current version of this tool before it can send the call.',
+  version_quarantined: 'The gateway blocked this call because the current tool version is quarantined.',
   credential_in_request: 'The gateway detected credential material in the request and withheld it.',
   sensitive_value_reuse: 'An argument matched a sensitive value previously observed in this gateway session.',
   input_contract: 'The arguments or tool contract failed validation.',
@@ -36,6 +37,7 @@ interface Evidence {
   definition: ToolDefinition | null;
   changes: AuditEvent[];
   current_policy: string;
+  blocked_policy?: BlockPolicyEvidence | null;
 }
 
 export function Sentinel({ calls, routes, onRefresh }: {
@@ -91,8 +93,8 @@ export function Sentinel({ calls, routes, onRefresh }: {
   };
   return <section className="panel sentinel" aria-labelledby="sentinel-heading">
     <div className="sentinel-header">
-      <div><h2 id="sentinel-heading">Sentinel · Time Machine</h2>
-        <p>Gateway sessions record call status and tool versions. Prompt text, arguments, and results stay out of this history.</p></div>
+      <div><h2 id="sentinel-heading">Call history</h2>
+        </div>
       <button className="button subtle" onClick={() => setConfirm('clear')} disabled={!records.length}>Clear call history</button>
     </div>
     <div className="sentinel-toolbar">
@@ -122,9 +124,16 @@ export function Sentinel({ calls, routes, onRefresh }: {
     </ol> : <p className="sentinel-message">{records.length ? 'No calls match these filters.' : 'Start an MCP call through a managed gateway to see it here.'}</p>}
     {!exhausted && records.length >= 200 ? <button className="button subtle sentinel-more" disabled={busy} onClick={() => void older()}>Load older calls</button> : null}
     {selected ? <div className="sentinel-evidence">
-      <h3>{selected.tool}</h3>
+      <h3>Why did this call {selected.state === 'blocked' ? 'get blocked' : selected.state === 'failed' ? 'fail' : 'get this status'}?</h3>
+      <code>{selected.tool}</code>
       <p>{selected.reason ? reasons[selected.reason] ?? selected.reason : selected.state === 'unconfirmed'
         ? 'The session ended or stopped reporting before an outcome was recorded.' : `Call ${selected.state}.`}</p>
+      {evidence?.blocked_policy ? <div>
+        {evidence.blocked_policy.scope === 'all_routes' ? <p>This block applied across managed harnesses.</p> : null}
+        {evidence.blocked_policy.trigger_route ? <p>Triggered on {evidence.blocked_policy.trigger_route}.</p> : null}
+        {evidence.blocked_policy.reasons.length ? <ul>{evidence.blocked_policy.reasons.map(reason =>
+          <li key={reason}>{reason}</li>)}</ul> : null}
+      </div> : null}
       <p>Gateway session {selected.session.slice(0, 8)}{selected.revision ? ` · Review revision ${selected.revision}` : ''}</p>
       {selected.previous_success ? <p>
         Last successful call <button className="text-button" disabled={!records.some(call => call.id === selected.previous_success)}

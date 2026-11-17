@@ -9,6 +9,7 @@ export function gatewayState(state: string) {
     case 'catalog_ready': return 'Catalog ready';
     case 'sign_in_required': return 'Authentication required';
     case 'access_denied': return 'Access denied';
+    case 'unsupported_config': return 'Configuration needs attention';
     case 'startup_failed': return 'Codex startup failed';
     case 'unavailable': return 'Unavailable';
     default: return 'Configured';
@@ -43,6 +44,12 @@ export function GatewayServers({ onChanged }: { onChanged: () => void }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [failed, setFailed] = useState(false);
+  const [diagnostic, setDiagnostic] = useState<{ server: string; tools: { name: string; decision: string }[] } | null>(null);
+
+  const previewLabels: Record<string, string> = {
+    eligible: 'Eligible under current policy', version_not_approved: 'Current version requires approval',
+    tool_blocked: 'Blocked by policy', server_stopped: 'Server stopped', unsupported_contract: 'Unsupported tool contract',
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -88,17 +95,31 @@ export function GatewayServers({ onChanged }: { onChanged: () => void }) {
     }, 'Server saved. Check its status below.');
   };
 
+  const testConnection = async (server: string) => {
+    setDiagnostic(null);
+    await run(async () => {
+      const updated = await request<Server[]>({ action: 'check_gateway_server', server_id: server });
+      if (updated.some(row => row.server_id === server && row.state === 'catalog_ready')) {
+        const tools = await request<{ name: string; decision: string }[]>({ action: 'gateway_policy_preview', server_id: server });
+        setDiagnostic({ server, tools });
+      }
+      return updated;
+    }, 'Connection check finished. See the server status below.');
+  };
+
   const launchGatewayOnly = async () => {
     setBusy(true); setFailed(false); setMessage('Checking Codex routes…');
     setLaunchCommand('');
     try {
       const result = await request<{ command?: string; opened: boolean; skipped: Pick<Server, 'server_id' | 'state'>[] }>({
-        action: 'launch_gateway_only_codex', open_terminal: navigator.platform.startsWith('Mac'),
+        action: 'launch_gateway_only_codex', import_codex: true, open_terminal: navigator.platform.startsWith('Mac'),
       });
+      setServers(await request<Server[]>({ action: 'gateway_servers' }));
+      onChanged();
       const skipped = result.skipped.map(server => `${server.server_id} (${gatewayState(server.state)})`).join(', ');
       if (!result.opened && !result.command) {
         setFailed(true);
-        setMessage(`No gateway servers are ready. ${skipped}. Resolve the listed issues, then run Check catalog.`);
+        setMessage(`No gateway servers are ready. ${skipped}. Resolve the listed issues, then run Test connection.`);
         return;
       }
       if (!result.opened && result.command) setLaunchCommand(result.command);
@@ -111,9 +132,9 @@ export function GatewayServers({ onChanged }: { onChanged: () => void }) {
 
   return <section className="panel compact-panel" aria-labelledby="gateway-servers-heading">
     <div className="section-heading"><h2 id="gateway-servers-heading">Gateway servers</h2>
-      <button className="button primary" disabled={busy || !servers.length}
+      <button className="button primary" disabled={busy}
         onClick={() => void launchGatewayOnly()}>Launch gateway-only Codex</button></div>
-    <p className="mcp-activity-note muted">Gateway-only Codex starts in a clean, read-only workspace and uses a separate sign-in.</p>
+    <p className="mcp-activity-note muted">Import compatible Codex servers into a clean, read-only Codex session. Other harnesses can use any registered gateway server.</p>
     {launchCommand ? <pre className="mcp-activity-note">{launchCommand}</pre> : null}
     <div className="mcp-activity-note">
       <button className="button subtle" disabled={busy} onClick={() => void run(
@@ -123,7 +144,7 @@ export function GatewayServers({ onChanged }: { onChanged: () => void }) {
     </div>
     {servers.length ? <ul className="managed-harness-list">{servers.map(server =>
       <li key={server.server_id}>
-        <div><strong>{server.server_id}</strong><span>{gatewayState(server.state)}</span>
+        <div><strong>{server.server_id}</strong><span>{server.state === 'catalog_ready' ? 'Protected on gateway routes' : gatewayState(server.state)}</span>
           <Disclosure title="Harness configuration">
             <p>Add this stdio entry to your client’s MCP settings and open a new session.</p>
             <pre>{JSON.stringify({ command: server.command, args: server.args }, null, 2)}</pre>
@@ -139,14 +160,19 @@ export function GatewayServers({ onChanged }: { onChanged: () => void }) {
           <button className="button subtle" disabled={busy} onClick={() => void run(() => request({
             action: 'link_gateway_server', server_id: server.server_id, harness,
           }), 'Gateway added to the selected harness. Open a new harness session.')}>Add to harness</button>
-          <button className="button subtle" disabled={busy} onClick={() => void run(() => request({
-            action: 'check_gateway_server', server_id: server.server_id,
-          }), 'Catalog check finished.')}>Check catalog</button>
+          <button className="button subtle" disabled={busy} onClick={() => void testConnection(server.server_id)}>Test connection</button>
           <button className="button subtle" disabled={busy} onClick={() => void run(() => request({
             action: 'remove_gateway_server', server_id: server.server_id,
           }), 'Gateway server removed.')}>Remove</button>
         </div>
       </li>)}</ul> : null}
+    {diagnostic ? <div className="gateway-diagnostic">
+      <h3>{diagnostic.server} · Connection test</h3>
+      <p>The gateway reached the server and read its tool catalog. The policy preview evaluates saved definitions without invoking tools.</p>
+      <details><summary>{diagnostic.tools.length} tools checked</summary>
+        <ul>{diagnostic.tools.map(tool => <li key={tool.name}><code>{tool.name}</code> · {previewLabels[tool.decision] ?? tool.decision}</li>)}</ul>
+      </details>
+    </div> : null}
     <Disclosure title="Add an MCP server" defaultOpen={!servers.length}>
       <form className="mcp-settings" onSubmit={save}>
         <fieldset disabled={busy}>

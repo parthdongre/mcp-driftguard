@@ -1,3 +1,5 @@
+mod adaptive;
+mod aggregate;
 mod catalog;
 mod codex_catalog;
 mod codex_hosted;
@@ -11,7 +13,10 @@ mod harness;
 mod harness_catalog;
 mod harness_helpers;
 mod http;
+mod https_service;
 mod input;
+mod managed_codex;
+mod oauth;
 mod review;
 mod servers;
 mod workspace;
@@ -31,6 +36,12 @@ fn run() -> Result<Value, Box<dyn std::error::Error>> {
     }
     let path = PathBuf::from(args.next().ok_or("Expected a database path")?);
     if let Some(action) = args.next() {
+        if matches!(
+            action.to_str(),
+            Some("oauth-info" | "oauth-login" | "oauth-logout")
+        ) {
+            return oauth::command(&absolute(&path)?, action.to_str().unwrap(), args);
+        }
         if action == "harness" {
             return harness::run(&absolute(&path)?, args);
         }
@@ -89,8 +100,14 @@ fn bridge(path: &Path, request: &Value) -> Result<Value, Box<dyn std::error::Err
     let action = request["action"].as_str().unwrap_or_default();
     match action {
         "launch_gateway_only_codex" => {
-            return gateway_only::launch(&absolute(path)?, request["open_terminal"] == true)
+            return gateway_only::launch(
+                &absolute(path)?,
+                request["open_terminal"] == true,
+                request["import_codex"] == true,
+            )
         }
+        "managed_codex_install_policy" => return Ok(managed_codex::install_policy(request)?),
+        "managed_codex_policy" => return Ok(managed_codex::policy(&request["url"])?),
         "register_codex_hosted" => return servers::register_codex_hosted(&absolute(path)?),
         "gateway_servers" => return servers::list(&absolute(path)?),
         "save_gateway_server" => return servers::save(&absolute(path)?, request),
@@ -198,6 +215,40 @@ fn gateway_mode() -> Option<Result<(), Box<dyn std::error::Error>>> {
             args.next()
                 .ok_or(review::ReviewError("Choose an MCP profile."))?,
         );
+        if profile.as_os_str() == "--https" {
+            let usage =
+                || review::ReviewError("Use serve --https BIND CERT_PEM KEY_PEM TOKEN_FILE.");
+            let bind = args
+                .next()
+                .and_then(|value| value.into_string().ok())
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(usage)?;
+            let certificate = PathBuf::from(args.next().ok_or_else(usage)?);
+            let private_key = PathBuf::from(args.next().ok_or_else(usage)?);
+            let token_file = PathBuf::from(args.next().ok_or_else(usage)?);
+            if args.next().is_some() {
+                return Err(usage().into());
+            }
+            return tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(https_service::serve(
+                    absolute(&db)?,
+                    bind,
+                    certificate,
+                    private_key,
+                    token_file,
+                ));
+        }
+        if profile.as_os_str() == "--aggregate" {
+            if args.next().is_some() {
+                return Err(review::ReviewError("Unexpected aggregate gateway arguments.").into());
+            }
+            return tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(aggregate::serve(absolute(&db)?));
+        }
         if profile.as_os_str() == "--registered" {
             let argument = args.next().and_then(|value| value.into_string().ok());
             let name = servers::name(&json!(argument))?.to_owned();

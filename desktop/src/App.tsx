@@ -14,7 +14,7 @@ import type { HelpersReport } from './HarnessHelpers';
 import { catalogLabel } from './catalog-connections';
 import { ConnectionGraph } from './ConnectionGraph';
 import { McpActivity } from './McpActivity';
-import { ApprovalSettings, defaultMonitoring, McpSettings, readGraphPreferences } from './McpSettings';
+import { ApprovalSettings, McpSettings, readGraphPreferences } from './McpSettings';
 import { Sentinel } from './Sentinel';
 import type { SentinelCall } from './Sentinel';
 import { Disclosure } from './Disclosure';
@@ -84,7 +84,7 @@ export default function App() {
   const [approval, setApproval] = useState<Review | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [theme, setTheme] = useState<Theme>(() => {
-    try { const stored = localStorage.getItem('driftguard.theme.v1'); return stored === 'light' || stored === 'dark' ? stored : 'system'; } catch { return 'system'; }
+    try { const stored = localStorage.getItem('driftguard.theme.v1'); return stored === 'light' || stored === 'system' ? stored : 'dark'; } catch { return 'dark'; }
   });
   const requestSequence = useRef(0);
   const alertSequence = useRef(0);
@@ -388,14 +388,14 @@ export default function App() {
       <nav aria-label="Main navigation">{navigation.map(item => <button key={item.page} aria-label={item.label} aria-current={page === item.page ? 'page' : undefined} className={`nav-item ${page === item.page ? 'active' : ''}`} onClick={() => { setPage(item.page); setQuery(''); }}>
         <Icon name={item.icon} /><span>{item.label}</span>{item.page === 'review' && workspace.overview.pending > 0 ? <span className="nav-count">{workspace.overview.pending}</span> : null}
       </button>)}</nav>
-      <div className="sidebar-bottom"><div className="local-note"><Icon name="lock" size={15} /><span>Private by default<small>Analysis stays on this device</small></span></div>
+      <div className="sidebar-bottom"><div className="local-note"><Icon name="lock" size={15} /><span>Local workspace</span></div>
         <button className={`nav-item ${page === 'settings' ? 'active' : ''}`} aria-label="Settings" onClick={() => setPage('settings')} aria-current={page === 'settings' ? 'page' : undefined}><Icon name="settings" /><span>Settings</span><kbd>⌘ ,</kbd></button>
         <div className="sidebar-version"><span>RESEARCH PREVIEW</span><span>0.1</span></div></div>
     </aside>
     <div className="main-shell"><header className="topbar"><div className="breadcrumb">Workspace <Icon name="chevron" size={12} /><strong>{heading}</strong></div>
       <div className="topbar-actions"><span className={`connection-state ${demo ? 'fixture' : ''}`}><span className="dot" />{demo ? 'Guided demo' : native ? 'Local desktop' : 'Browser preview'}</span>
         <button className="icon-button" aria-label="Refresh local workspace" title="Refresh local workspace" disabled={loading} onClick={() => void reload()}><Icon name="refresh" size={17} /></button></div></header>
-      <div className={`mode-banner ${demo ? 'demo' : ''}`}><Icon name={demo ? 'research' : 'lock'} size={15} /><span>{demo ? 'Isolated research fixture · No connected clients · Decisions are discarded when you exit' : native ? 'Protection covers only MCP calls explicitly routed through the configured gateway.' : 'Browser preview · Native gateway unavailable · No MCP connections are protected'}</span>
+      <div className={`mode-banner ${demo ? 'demo' : ''}`}><Icon name={demo ? 'research' : 'lock'} size={15} /><span>{demo ? 'Isolated research fixture · Decisions reset on exit' : native ? 'Gateway protection applies to routed calls.' : 'Browser preview · Native gateway unavailable · No MCP connections are protected'}</span>
         {demo ? <button onClick={exitDemo}>Exit demo</button> : <button onClick={() => startDemo()}>Explore guided demo <Icon name="arrow" size={13} /></button>}</div>
       <main id="main-content" tabIndex={-1}>
         <div className="page-heading"><div><h1>{heading}</h1></div>
@@ -405,7 +405,7 @@ export default function App() {
         </div>
         {error ? <div className="error-banner" role="alert"><Icon name="alert" size={18} /><span>{error}</span><button className="icon-button" onClick={() => setError('')} aria-label="Dismiss error"><Icon name="close" size={15} /></button></div> : null}
         {notice ? <div className="notice" role="status"><Icon name="check" size={15} /><span>{notice}</span><button className="icon-button" onClick={() => setNotice('')} aria-label="Dismiss notification"><Icon name="close" size={15} /></button></div> : null}
-        {!demo && definitionAlerts.new_mcp ? <div className="notice definition-alert">
+        {!demo && page !== 'graph' && definitionAlerts.new_mcp ? <div className="notice definition-alert">
           <Icon name="connections" size={16} />
           <span role="status">{definitionAlerts.new_mcp_count === 1 ? 'New MCP added' : `${definitionAlerts.new_mcp_count ?? 1} new MCPs added`}
             {' · '}{definitionAlerts.new_mcp.detail.name || sources.get(definitionAlerts.new_mcp.server_id) || definitionAlerts.new_mcp.server_id}</span>
@@ -460,14 +460,15 @@ export default function App() {
 
         {page === 'graph' ? <><ConnectionGraph routes={demo ? null : graphRoutes}
           calls={demo ? [] : sentinelCalls}
-          preferences={graphPreferences} monitoring={monitoring ?? defaultMonitoring}
+          preferences={graphPreferences}
           tools={workspace.tools} sources={sources} loading={graphLoading || loading}
           error={demo ? '' : graphError} demo={!!demo}
           onConnect={() => setPage('connections')} onDemo={() => startDemo('graph')} native={native}
           searchRef={searchRef} onActivity={openToolActivity}
           onEvidence={(source, name, view) => void openGraphEvidence(source, name, view)} />
           {!demo && rustEngine ? <><McpActivity sources={sources}
-            showChecks={showCatalogChecks ?? graphPreferences.showChecks} onShowChecks={setShowCatalogChecks} />
+            showChecks={showCatalogChecks ?? graphPreferences.showChecks} onShowChecks={setShowCatalogChecks}
+            onHistory={(source, tool) => void openGraphEvidence(source, tool, 'history')} />
             <Sentinel calls={sentinelCalls} routes={graphRoutes ?? []}
               onRefresh={() => setSentinelRefresh(value => value + 1)} /></> : null}</> : null}
 

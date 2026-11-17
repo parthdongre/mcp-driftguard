@@ -1,8 +1,22 @@
 import { useEffect, useState } from 'react';
 import { request } from './bridge';
-import type { McpActivityEvent } from './types';
+import type { BridgeRequest, McpActivityEvent } from './types';
 
 const PAGE_SIZE = 100;
+const filters = [
+  ['all', 'All activity'], ['new', 'New MCPs'], ['changes', 'Updated tools'], ['attention', 'Needs attention'],
+] as const;
+const callReasons: Record<string, string> = {
+  tool_blocked: 'DriftGuard policy blocked this tool before dispatch.',
+  version_not_approved: 'The current tool definition requires approval.',
+  version_quarantined: 'The current tool definition is quarantined.',
+  server_stopped: 'The server is stopped on managed routes.',
+  input_contract: 'The tool arguments did not pass gateway validation.',
+  credential_in_request: 'The request contained credential material.',
+  sensitive_value_reuse: 'An argument matched a sensitive value from this gateway session.',
+  upstream_reported_error: 'The provider returned an error.',
+  upstream_or_output_failure: 'The gateway could not deliver the provider result. External effects are unknown.',
+};
 const labels: Record<string, string> = {
   mcp_added: 'New MCP added', catalog_observed: 'Catalog checked',
   catalog_check_failed: 'Catalog check failed', definition_observed: 'Tool discovered',
@@ -14,6 +28,7 @@ const labels: Record<string, string> = {
   harness_configured: 'Harness configured', harness_disconnected: 'Harness disconnected',
   tool_auto_approved: 'Tool auto-approved', tool_approved: 'Tool approved', tool_denied: 'Tool denied', tool_quarantined: 'Tool quarantined',
   tool_release_quarantine: 'Quarantine released',
+  tool_blocked: 'Tool blocked', tool_unblocked: 'Tool unblocked',
 };
 const timeFormat = new Intl.DateTimeFormat(undefined, {
   month: 'short', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
@@ -26,29 +41,46 @@ const describe = (event: McpActivityEvent) => {
   if (event.event === 'definition_changed' && Array.isArray(detail.changed_fields)) {
     return detail.changed_fields.filter(field => typeof field === 'string').join(', ');
   }
-  if (typeof detail.reason === 'string') return detail.reason.replaceAll('_', ' ');
+  const evidence = detail.policy ?? detail.assessment;
+  const policy = evidence && typeof evidence === 'object' ? evidence as Record<string, unknown> : detail;
+  if (Array.isArray(policy.reasons)) {
+    const scope = policy.scope === 'all_routes' ? 'Across managed harnesses. ' : '';
+    return scope + policy.reasons.filter(reason => typeof reason === 'string').join(' ');
+  }
+  if (event.event === 'tool_blocked' || event.event === 'tool_unblocked') {
+    return detail.scope === 'all_routes' ? 'Across managed harnesses.' : 'On this gateway route.';
+  }
+  if (typeof detail.reason === 'string') return callReasons[detail.reason] ?? detail.reason.replaceAll('_', ' ');
   return '';
 };
 
-export function McpActivity({ sources, showChecks, onShowChecks }: {
+export function McpActivity({ sources, showChecks, onShowChecks, onHistory }: {
   sources: Map<string, string>;
   showChecks: boolean;
   onShowChecks: (value: boolean) => void;
+  onHistory: (source: string, tool: string) => void;
 }) {
+  const [category, setCategory] = useState<NonNullable<BridgeRequest['category']>>('all');
   return <section className="panel mcp-activity" aria-labelledby="mcp-activity-title">
     <div className="mcp-activity-heading">
       <div><h2 id="mcp-activity-title">MCP activity log</h2>
-        <p className="small muted">Tool calls, catalog checks, and security decisions.</p></div>
+        </div>
       <label className="mcp-setting-toggle"><input type="checkbox" checked={showChecks}
         onChange={event => onShowChecks(event.target.checked)} />Show successful checks</label>
     </div>
-    <McpActivityLog key={String(showChecks)} sources={sources} includeChecks={showChecks} />
+    <div className="activity-filters" role="group" aria-label="MCP activity filters">
+      {filters.map(([id, label]) => <button key={id} className="button subtle" aria-pressed={category === id}
+        onClick={() => setCategory(id)}>{label}</button>)}
+    </div>
+    <McpActivityLog key={category + showChecks} sources={sources} includeChecks={showChecks} category={category} onHistory={onHistory} />
   </section>;
 }
 
-function McpActivityLog({ sources, includeChecks }: {
+function McpActivityLog({ sources, includeChecks, category, onHistory }: {
   sources: Map<string, string>;
   includeChecks: boolean;
+  category: BridgeRequest['category'];
+  onHistory: (source: string, tool: string) => void;
 }) {
   const [latest, setLatest] = useState<McpActivityEvent[] | null>(null);
   const [older, setOlder] = useState<McpActivityEvent[]>([]);
@@ -61,7 +93,7 @@ function McpActivityLog({ sources, includeChecks }: {
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
-        const records = await request<McpActivityEvent[]>({ action: 'mcp_activity', include_checks: includeChecks });
+        const records = await request<McpActivityEvent[]>({ action: 'mcp_activity', include_checks: includeChecks, category });
         if (active) { setLatest(records); setReadError(''); }
       } catch {
         if (active) setReadError('Could not refresh MCP activity.');
@@ -70,7 +102,7 @@ function McpActivityLog({ sources, includeChecks }: {
     };
     void poll();
     return () => { active = false; clearTimeout(timer); };
-  }, [includeChecks]);
+  }, [includeChecks, category]);
 
   const lastId = older.at(-1)?.id ?? latest?.at(-1)?.id;
   const canLoadOlder = !allLoaded && (older.length > 0 || latest?.length === PAGE_SIZE);
@@ -79,7 +111,7 @@ function McpActivityLog({ sources, includeChecks }: {
     setBusy(true);
     setPageError('');
     try {
-      const records = await request<McpActivityEvent[]>({ action: 'mcp_activity', before_id: lastId, include_checks: includeChecks });
+      const records = await request<McpActivityEvent[]>({ action: 'mcp_activity', before_id: lastId, include_checks: includeChecks, category });
       setOlder(previous => [...(previous.length ? previous : latest ?? []), ...records]);
       setAllLoaded(records.length < PAGE_SIZE);
     } catch {
@@ -106,7 +138,10 @@ function McpActivityLog({ sources, includeChecks }: {
             <time dateTime={event.timestamp}>{timeFormat.format(new Date(event.timestamp))}</time>
             <strong>{title}</strong>
             <span>{source}{event.tool_name ? ` · ${event.tool_name}` : ''}</span>
-            {detail ? <span className="small muted">{detail}</span> : null}
+            <div className="small muted">{detail}
+              {event.event === 'definition_changed' && event.tool_name ? <button className="text-button"
+                onClick={() => onHistory(event.server_id, event.tool_name!)}>Compare versions</button> : null}
+            </div>
           </li>;
         })}
       </ol>

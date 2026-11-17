@@ -59,6 +59,23 @@ CREATE TABLE IF NOT EXISTS model_overrides(
     server_id TEXT NOT NULL, tool_name TEXT NOT NULL, sha256 TEXT NOT NULL,
     decision TEXT NOT NULL, PRIMARY KEY(server_id, tool_name, sha256)
 );
+CREATE TABLE IF NOT EXISTS adaptive_policy(
+    id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL,
+    feedback INTEGER NOT NULL, model TEXT
+);
+CREATE TABLE IF NOT EXISTS adaptive_block_policy(
+    id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS adaptive_block_decisions(
+    server_id TEXT NOT NULL, tool_name TEXT NOT NULL, sha256 TEXT NOT NULL,
+    source TEXT NOT NULL, evidence TEXT NOT NULL, released INTEGER NOT NULL,
+    PRIMARY KEY(server_id,tool_name,sha256)
+);
+CREATE TABLE IF NOT EXISTS adaptive_feedback(
+    id INTEGER PRIMARY KEY, server_group TEXT NOT NULL, tool_name TEXT NOT NULL,
+    sha256 TEXT NOT NULL, features TEXT NOT NULL, label INTEGER NOT NULL CHECK(label IN (0,1)),
+    UNIQUE(server_group,tool_name,sha256)
+);
 CREATE TABLE IF NOT EXISTS events(
     id INTEGER PRIMARY KEY, kind TEXT NOT NULL, source TEXT NOT NULL,
     tool TEXT, timestamp TEXT NOT NULL, detail TEXT NOT NULL
@@ -84,3 +101,5 @@ CREATE TABLE IF NOT EXISTS approval_policy(
 CREATE TABLE IF NOT EXISTS standalone_servers(
     name TEXT PRIMARY KEY, profile TEXT NOT NULL, state TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS disconnected_harnesses(client TEXT PRIMARY KEY);

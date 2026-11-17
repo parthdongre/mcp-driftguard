@@ -24,17 +24,22 @@ fn string(value: &Value) -> Option<&str> {
 }
 
 pub fn profile(db: &Path, name: &str) -> Result<Value> {
+    registered_profile(db, name)?
+        .ok_or_else(|| ReviewError("This gateway server is not registered.").into())
+}
+
+fn registered_profile(db: &Path, name: &str) -> Result<Option<Value>> {
     let store = ReviewStore::open(db)?;
-    let raw: String = store
+    let raw: Option<String> = store
         .connection()
         .query_row(
             "SELECT profile FROM standalone_servers WHERE name=?1",
             [name],
             |row| row.get(0),
         )
-        .optional()?
-        .ok_or(ReviewError("This gateway server is not registered."))?;
-    Ok(crate::input::parse(raw.as_bytes())?)
+        .optional()?;
+    raw.map(|raw| crate::input::parse(raw.as_bytes()).map_err(Into::into))
+        .transpose()
 }
 
 pub(crate) fn launcher(db: &Path, name: &str) -> Result<Value> {
@@ -57,7 +62,7 @@ pub fn list(db: &Path) -> Result<Value> {
         let name = p["server_id"].as_str().unwrap_or_default();
         servers.push(
             json!({"server_id":name,"transport":p["transport"],"state":state,
-            "url":p["url"],"use_os_vault":p["use_os_vault"] == true,
+            "url":p["url"],"use_os_vault":p["use_os_vault"] == true,"use_oauth":p["use_oauth"] == true,
             "command":std::env::current_exe()?,
             "args":["--db",db.to_str().ok_or(ReviewError("Invalid database path."))?,
                 "serve","--registered",name]}),
@@ -91,8 +96,17 @@ pub fn save(db: &Path, request: &Value) -> Result<Value> {
             let endpoint =
                 string(&request["url"]).ok_or(ReviewError("Enter an HTTPS MCP endpoint."))?;
             crate::http::validate_endpoint(endpoint)?;
-            json!({"server_id":name,"transport":"http","url":endpoint,
-                "use_os_vault":request["use_os_vault"] == true,"timeout_seconds":18})
+            if request["use_os_vault"] == true && request["use_oauth"] == true {
+                return Err(
+                    ReviewError("Choose either OAuth or an OS vault bearer credential.").into(),
+                );
+            }
+            let mut profile = json!({"server_id":name,"transport":"http","url":endpoint,
+                "use_os_vault":request["use_os_vault"] == true,"timeout_seconds":18});
+            if request["use_oauth"] == true {
+                profile["use_oauth"] = json!(true);
+            }
+            profile
         }
         Some("stdio") => {
             let argv = request["argv"]
@@ -140,6 +154,12 @@ pub fn save(db: &Path, request: &Value) -> Result<Value> {
 }
 
 pub fn remove(db: &Path, name: &str) -> Result<Value> {
+    if let Some(configured) = registered_profile(db, name)?.filter(|p| p["use_oauth"] == true) {
+        let endpoint = configured["url"]
+            .as_str()
+            .ok_or(ReviewError("Invalid OAuth route."))?;
+        crate::oauth::GrantStore::new(db, name, endpoint).remove()?;
+    }
     crate::harness::unlink_registered_server(db, name)?;
     ReviewStore::open(db)?
         .connection()
@@ -160,6 +180,7 @@ pub fn failure(db: &Path, profile: &Value, error: &(dyn Error + 'static)) -> Res
         Some(
             AUTH_REQUIRED
             | "The configured bearer credential is unavailable."
+            | "The gateway requires OAuth sign-in for this route."
             | "Sign in to Codex before connecting its hosted apps.",
         ) => "sign_in_required",
         Some("The HTTPS server denied access.") => "access_denied",
@@ -176,7 +197,7 @@ pub fn check(db: &Path, name: &str) -> Result<Value> {
     let result: Result<()> = runtime.block_on(async {
         let codex_home = crate::harness::codex_home()?;
         let mut upstream =
-            crate::gateway::Upstream::open_with_codex_home(&profile, Some(&codex_home))?;
+            crate::gateway::Upstream::open_with_codex_home(&profile, Some(&codex_home), Some(db))?;
         upstream.initialize().await?;
         let tools = upstream.catalog().await?;
         upstream.verify()?;

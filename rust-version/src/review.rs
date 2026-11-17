@@ -78,6 +78,7 @@ enum ApprovalMode {
     #[default]
     ReadOnly,
     AllFirstSeen,
+    AllEligible,
 }
 
 impl ApprovalMode {
@@ -87,7 +88,7 @@ impl ApprovalMode {
         }
         match self {
             Self::Manual => false,
-            Self::AllFirstSeen => true,
+            Self::AllFirstSeen | Self::AllEligible => true,
             Self::ReadOnly => {
                 let annotations = &definition["annotations"];
                 let sensitive = ["credentials", "payment", "process"];
@@ -350,6 +351,17 @@ impl ReviewStore {
                         .collect::<rusqlite::Result<Vec<_>>>()?;
                     rows
                 };
+                let blocked_policy: Option<String> = self
+                    .0
+                    .query_row(
+                        "SELECT json_extract(detail,'$.policy') FROM events
+                     WHERE source=?1 AND tool=?2 AND kind='gateway_call_blocked'
+                       AND json_extract(detail,'$.call_id')=?3 ORDER BY id DESC LIMIT 1",
+                        params![source, tool, id],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten();
                 let policy = self.0.query_row(
                     "SELECT EXISTS(SELECT 1 FROM gateway_routes r JOIN sentinel_stops x USING(server_id) WHERE r.route=?1),
                         EXISTS(SELECT 1 FROM blocked_tool_routes b WHERE b.server_id=?1 AND b.tool_name=?2),
@@ -359,18 +371,22 @@ impl ReviewStore {
                             AND EXISTS(SELECT 1 FROM gateway_sessions g WHERE g.source=t.server_id
                                 AND julianday(g.heartbeat)>julianday('now','-20 seconds'))
                             AND NOT EXISTS (SELECT 1 FROM quarantines q WHERE q.server_id=t.server_id
-                                AND q.tool_name=t.tool_name AND q.sha256=t.sha256))",
+                                AND q.tool_name=t.tool_name AND q.sha256=t.sha256)),
+                        EXISTS(SELECT 1 FROM quarantines WHERE server_id=?1 AND tool_name=?2 AND sha256=?3)",
                     params![source, tool, digest],
-                    |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?, row.get::<_, bool>(2)?)),
+                    |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?, row.get::<_, bool>(2)?, row.get::<_, bool>(3)?)),
                 )?;
                 let preview = match policy {
-                    (true, _, _) => "server_stopped",
-                    (_, true, _) => "tool_blocked",
-                    (_, _, true) => "version_eligible",
+                    (true, _, _, _) => "server_stopped",
+                    (_, true, _, _) => "tool_blocked",
+                    (_, _, true, _) => "version_eligible",
+                    (_, _, _, true) => "version_quarantined",
                     _ => "version_not_approved",
                 };
                 Ok(
-                    json!({"definition":definition.map(|s| crate::input::parse(s.as_bytes())).transpose()?,"changes":changes,"current_policy":preview}),
+                    json!({"definition":definition.map(|s| crate::input::parse(s.as_bytes())).transpose()?,
+                        "changes":changes,"current_policy":preview,
+                        "blocked_policy":blocked_policy.map(|value| crate::input::parse(value.as_bytes())).transpose()?}),
                 )
             }
             "sentinel_stop" | "sentinel_resume" => {
@@ -395,16 +411,38 @@ impl ReviewStore {
             ),
             "activity" => self.activity(None),
             "approval_mode" => Ok(serde_json::to_value(read_approval_mode(&self.0)?)?),
+            "adaptive_quarantine" => Ok(crate::adaptive::Policy::load(&self.0)?.settings()),
+            "set_adaptive_quarantine" => crate::adaptive::Policy::save(
+                &mut self.0,
+                request["enabled"].as_bool().ok_or(ReviewError(
+                    "Choose whether to enable automatic quarantine.",
+                ))?,
+                request
+                    .get("block_across_harnesses")
+                    .map(|value| {
+                        value.as_bool().ok_or(ReviewError(
+                            "Choose whether to enable automatic shared blocks.",
+                        ))
+                    })
+                    .transpose()?,
+            ),
             "set_approval_mode" => {
                 let mode: ApprovalMode = serde_json::from_value(request["mode"].clone())
                     .map_err(|_| ReviewError("Choose a supported approval mode."))?;
-                let mode = serde_json::to_value(mode)?;
-                self.0.execute(
+                let value = serde_json::to_value(mode)?;
+                let tx = self
+                    .0
+                    .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                tx.execute(
                     "INSERT INTO approval_policy VALUES (1,?1)
                     ON CONFLICT(id) DO UPDATE SET mode=excluded.mode",
-                    [mode.as_str()],
+                    [value.as_str()],
                 )?;
-                Ok(mode)
+                if matches!(mode, ApprovalMode::AllEligible) {
+                    approve_pending_gateway_tools(&tx, &value)?;
+                }
+                tx.commit()?;
+                Ok(value)
             }
             "monitoring_settings" => Ok(serde_json::to_value(self.monitoring_settings()?)?),
             "set_monitoring_settings" => {
@@ -419,18 +457,68 @@ impl ReviewStore {
                 )?;
                 Ok(serde_json::to_value(settings)?)
             }
+            "gateway_policy_preview" => {
+                let name = crate::servers::name(&request["server_id"])?;
+                let source = format!("gateway:direct:{name}");
+                let stopped: bool = self.0.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sentinel_stops WHERE server_id=?1)",
+                    [name],
+                    |row| row.get(0),
+                )?;
+                let mut query = self.0.prepare(
+                    "SELECT tool_name, definition, status, EXISTS(SELECT 1 FROM blocked_tool_routes b
+                       WHERE b.server_id=t.server_id AND b.tool_name=t.tool_name)
+                     OR EXISTS(SELECT 1 FROM shared_tool_blocks b WHERE b.server_id=?2 AND b.tool_name=t.tool_name)
+                     OR EXISTS(SELECT 1 FROM quarantines q WHERE q.server_id=t.server_id AND q.tool_name=t.tool_name
+                       AND q.sha256=t.sha256)
+                     FROM tools t WHERE t.server_id=?1 AND present=1 ORDER BY tool_name",
+                )?;
+                let mut rows = query.query(params![source, name])?;
+                let mut tools = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let tool: String = row.get(0)?;
+                    let definition: String = row.get(1)?;
+                    let status: String = row.get(2)?;
+                    let blocked: bool = row.get(3)?;
+                    let decision = if stopped {
+                        "server_stopped"
+                    } else if blocked {
+                        "tool_blocked"
+                    } else if !crate::gateway::callable(&crate::input::parse(
+                        definition.as_bytes(),
+                    )?) {
+                        "unsupported_contract"
+                    } else if status == "approved" {
+                        "eligible"
+                    } else {
+                        "version_not_approved"
+                    };
+                    tools.push(json!({"name":tool,"decision":decision}));
+                }
+                Ok(json!(tools))
+            }
             "mcp_activity" => {
                 let before = request["before_id"].as_i64().unwrap_or(i64::MAX);
                 let include_checks = request["include_checks"].as_bool().unwrap_or(true);
                 let mut query = self.0.prepare(
                     "SELECT id,kind,source,tool,timestamp,detail FROM events
-                     WHERE id<?1 AND (?2 OR kind<>'catalog_observed') AND (
+                     WHERE id<?1 AND (?2 OR kind<>'catalog_observed')
+                     AND CASE ?3
+                        WHEN 'new' THEN kind='mcp_added'
+                        WHEN 'changes' THEN kind IN ('definition_changed','tool_removed')
+                        WHEN 'attention' THEN kind IN ('catalog_check_failed','gateway_call_blocked','call_failed',
+                            'tool_denied','tool_quarantined','tool_blocked','server_stopped')
+                        ELSE 1 END
+                     AND (
                         kind='catalog_check_failed' OR source LIKE 'gateway:%' OR source LIKE 'harness:%'
                         OR source LIKE 'import:%' OR source LIKE 'stdio:%' OR source LIKE 'http:%')
                      ORDER BY id DESC LIMIT 100",
                 )?;
                 let events = query
-                    .query_map(params![before, include_checks], event_record)?
+                    .query_map(
+                        params![before, include_checks, request["category"].as_str()],
+                        event_record,
+                    )?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 Ok(json!(events))
             }
@@ -526,7 +614,9 @@ impl ReviewStore {
     fn overview(&self) -> Result<Value> {
         let mut query = self
             .0
-            .prepare("SELECT server_id FROM sources ORDER BY server_id")?;
+            .prepare("SELECT server_id FROM sources WHERE NOT EXISTS (SELECT 1 FROM disconnected_harnesses d WHERE
+                instr(server_id,'harness:' || d.client || ':')=1 OR
+                instr(server_id,'gateway:' || d.client || ':')=1) ORDER BY server_id")?;
         let sources = query
             .query_map([], |row| {
                 let source = row.get::<_, String>(0)?;
@@ -599,6 +689,9 @@ impl ReviewStore {
              FROM sources s
              LEFT JOIN gateway_routes r ON r.route=s.server_id
              LEFT JOIN tools t ON t.server_id=s.server_id AND t.present=1
+             WHERE NOT EXISTS (SELECT 1 FROM disconnected_harnesses d WHERE
+                instr(s.server_id,'harness:' || d.client || ':')=1 OR
+                instr(s.server_id,'gateway:' || d.client || ':')=1)
              ORDER BY s.server_id, t.tool_name",
         )?;
         let mut rows = query.query([CODEX_APPS])?;
@@ -769,6 +862,10 @@ impl ReviewStore {
             )?;
             record["route_blocked"] = json!(local);
             record["shared_blocked"] = json!(shared);
+            if local || shared {
+                record["block_policy"] =
+                    decision_evidence(&self.0, source, name, None, "tool_blocked")?;
+            }
             let evidence: Option<String> = self.0.query_row(
                 "SELECT evidence FROM model_decisions WHERE server_id=?1 AND tool_name=?2 AND sha256=?3",
                 params![source,name,record["sha256"].as_str()], |row| row.get(0),
@@ -818,13 +915,11 @@ impl ReviewStore {
         };
         let changed = tx.execute(sql, params![target, name])?;
         if changed != 0 {
-            tx.execute(
-                "UPDATE tools SET revision=revision+1,
-                 status=CASE WHEN status='approved' THEN 'pending' ELSE status END
-                 WHERE tool_name=?2 AND ((?3=0 AND server_id=?1)
-                    OR (?3=1 AND server_id IN (SELECT route FROM gateway_routes WHERE server_id=?1)))",
-                params![target, name, shared],
-            )?;
+            review_blocked_tools(&tx, &target, name, shared)?;
+            let overrode_automatic = action == "unblock_tool_all" && tx.execute(
+                "UPDATE adaptive_block_decisions SET released=1 WHERE server_id=?1 AND tool_name=?2 AND released=0",
+                params![target,name],
+            )? > 0;
             let kind = if action.starts_with("block") {
                 "tool_blocked"
             } else {
@@ -837,6 +932,7 @@ impl ReviewStore {
                 Some(name),
                 json!({
                     "scope": if shared { "all_routes" } else { "route" }, "target":target,
+                    "origin":"manual","overrode_automatic":overrode_automatic,
                 }),
             )?;
         }
@@ -929,6 +1025,17 @@ impl ReviewStore {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM disconnected_harnesses WHERE
+             instr(?1,'gateway:' || client || ':')=1 OR instr(?1,'harness:' || client || ':')=1)",
+            [&source],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(ReviewError(
+                "This harness is disconnected. Reconnect it before refreshing its MCPs.",
+            )
+            .into());
+        }
         let previous_identity: Option<String> = tx
             .query_row(
                 "SELECT identity FROM sources WHERE server_id=?1",
@@ -997,6 +1104,11 @@ impl ReviewStore {
             read_approval_mode(&tx)?
         } else {
             ApprovalMode::Manual
+        };
+        let adaptive = if source.starts_with("gateway:") {
+            crate::adaptive::Policy::load(&tx)?
+        } else {
+            crate::adaptive::Policy::default()
         };
         tx.execute("UPDATE tools SET present=0 WHERE server_id=?1", [&source])?;
         let mut names = std::collections::BTreeSet::new();
@@ -1112,7 +1224,18 @@ impl ReviewStore {
             let initial_pending = previous.as_ref().is_none_or(|(prior, revision, status)| {
                 prior == &encoded && *revision == 1 && status == "pending"
             });
-            let auto = initial_pending && approval_mode.allows(definition)
+            let eligible_version = initial_pending
+                || matches!(approval_mode, ApprovalMode::AllEligible)
+                    && previous.as_ref().is_some_and(|(prior, _, status)| {
+                        status == "pending" && (prior == &encoded || model.is_none())
+                            || status == "approved" && prior != &encoded && model.is_none()
+                    });
+            let adaptive_status = if source.starts_with("gateway:") {
+                assess_adaptive(&tx, &adaptive, &source, name, &digest, definition)?
+            } else {
+                None
+            };
+            let auto = adaptive_status.is_none() && eligible_version && approval_mode.allows(definition)
                 && !is_blocked(&tx, &source, name)?
                 && !tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM model_overrides WHERE server_id=?1 AND tool_name=?2 AND sha256=?3
@@ -1121,8 +1244,9 @@ impl ReviewStore {
                 )?;
             if auto {
                 tx.execute(
-                    "INSERT OR REPLACE INTO baselines VALUES (?1,?2,?3)",
-                    params![source, name, encoded],
+                    "INSERT INTO baselines VALUES (?1,?2,?3)
+                     ON CONFLICT(server_id,tool_name) DO UPDATE SET definition=excluded.definition WHERE NOT ?4",
+                    params![source, name, encoded, adaptive.enabled],
                 )?;
                 event(
                     &tx,
@@ -1138,9 +1262,12 @@ impl ReviewStore {
             {
                 tx.execute(
                     "UPDATE tools SET present=1, observed_at=?3,
-                           status=CASE WHEN ?4 THEN 'approved' WHEN status='revoked' THEN 'pending' ELSE status END,
-                           revision=revision+?4 WHERE server_id=?1 AND tool_name=?2",
-                    params![source, name, seen, auto],
+                           status=CASE WHEN ?4 THEN 'approved'
+                             WHEN ?5 IS NOT NULL AND status NOT IN ('quarantined','denied') THEN ?5
+                             WHEN status='revoked' THEN 'pending' ELSE status END,
+                           revision=revision+CASE WHEN ?4 OR (?5 IS NOT NULL AND status<>?5 AND status NOT IN ('quarantined','denied')) THEN 1 ELSE 0 END
+                     WHERE server_id=?1 AND tool_name=?2",
+                    params![source, name, seen, auto, adaptive_status],
                 )?;
                 continue;
             }
@@ -1148,16 +1275,20 @@ impl ReviewStore {
             let quarantined: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM quarantines WHERE server_id=?1 AND tool_name=?2 AND sha256=?3)",
                 params![source, name, digest], |row| row.get(0))?;
-            let denied: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM model_overrides
-                    WHERE server_id=?1 AND tool_name=?2 AND sha256=?3 AND decision='denied')",
-                params![source, name, digest],
-                |row| row.get(0),
-            )?;
+            let owner: Option<String> = tx
+                .query_row(
+                    "SELECT decision FROM model_overrides
+                    WHERE server_id=?1 AND tool_name=?2 AND sha256=?3",
+                    params![source, name, digest],
+                    |row| row.get(0),
+                )
+                .optional()?;
             let status = if quarantined {
                 "quarantined"
-            } else if denied {
+            } else if owner.as_deref() == Some("denied") {
                 "denied"
+            } else if let Some(status) = adaptive_status {
+                status
             } else if auto {
                 "approved"
             } else if let Some((model, _)) = model {
@@ -1222,6 +1353,34 @@ impl ReviewStore {
         {
             return Err(ReviewError("Gateway session is no longer active.").into());
         }
+        Ok(())
+    }
+
+    pub(crate) fn set_harness_connected(&mut self, client: &str, connected: bool) -> Result<()> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if connected {
+            tx.execute(
+                "DELETE FROM disconnected_harnesses WHERE client=?1",
+                [client],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT OR IGNORE INTO disconnected_harnesses VALUES(?1)",
+                [client],
+            )?;
+            tx.execute(
+                "UPDATE tools SET present=0 WHERE
+                 instr(server_id,'harness:' || ?1 || ':')=1 OR instr(server_id,'gateway:' || ?1 || ':')=1",
+                [client],
+            )?;
+            tx.execute(
+                "DELETE FROM gateway_sessions WHERE instr(source,'gateway:' || ?1 || ':')=1",
+                [client],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -1310,16 +1469,22 @@ impl ReviewStore {
                 "server_stopped"
             } else if is_blocked(&tx, source, name)? {
                 "tool_blocked"
+            } else if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM quarantines WHERE server_id=?1 AND tool_name=?2 AND sha256=?3)",
+                params![source,name,digest], |row| row.get::<_, bool>(0),
+            )? {
+                "version_quarantined"
             } else {
                 "version_not_approved"
             };
             let id = record_denial(&tx, source, session, name, Some(&digest), reason)?;
+            let evidence = decision_evidence(&tx, source, name, Some(&digest), reason)?;
             event(
                 &tx,
                 "gateway_call_blocked",
                 source,
                 Some(name),
-                json!({"call_id":id,"reason":reason}),
+                json!({"call_id":id,"reason":reason,"policy":evidence}),
             )?;
             tx.commit()?;
             return Err(ReviewError(reason).into());
@@ -1459,15 +1624,20 @@ impl ReviewStore {
         let quarantined: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM quarantines WHERE server_id=?1 AND tool_name=?2 AND sha256=?3)",
             params![source, name, expected], |row| row.get(0))?;
+        if action == "approve" && (quarantined || old_status == "quarantined") {
+            return Err(ReviewError("Release quarantine before approval.").into());
+        }
+        if source.starts_with("gateway:") {
+            crate::adaptive::record_feedback(&tx, source, name, expected, action, &definition)?;
+        }
         let status = match action {
-            "approve" if !quarantined && old_status != "quarantined" => {
+            "approve" => {
                 tx.execute(
                     "INSERT OR REPLACE INTO baselines VALUES (?1, ?2, ?3)",
                     params![source, name, definition],
                 )?;
                 "approved"
             }
-            "approve" => return Err(ReviewError("Release quarantine before approval.").into()),
             "deny" => "denied",
             "quarantine" => {
                 tx.execute(
@@ -1495,10 +1665,9 @@ impl ReviewStore {
             format!("tool_{status}")
         };
         if source.starts_with("gateway:") {
-            let override_status = if action == "deny" {
-                "denied"
-            } else {
-                "pending"
+            let override_status = match action {
+                "deny" => "denied",
+                _ => "pending",
             };
             tx.execute(
                 "INSERT OR REPLACE INTO model_overrides VALUES(?1,?2,?3,?4)",
@@ -1587,6 +1756,229 @@ fn is_blocked(db: &Connection, source: &str, name: &str) -> Result<bool> {
     )?)
 }
 
+fn review_blocked_tools(db: &Connection, target: &str, name: &str, shared: bool) -> Result<()> {
+    db.execute(
+        "UPDATE tools SET revision=revision+1,
+         status=CASE WHEN status='approved' THEN 'pending' ELSE status END
+         WHERE tool_name=?2 AND ((?3=0 AND server_id=?1)
+            OR (?3=1 AND server_id IN (SELECT route FROM gateway_routes WHERE server_id=?1)))",
+        params![target, name, shared],
+    )?;
+    Ok(())
+}
+
+fn decision_evidence(
+    db: &Connection,
+    source: &str,
+    name: &str,
+    digest: Option<&str>,
+    reason: &str,
+) -> Result<Value> {
+    match reason {
+        "tool_blocked" => {
+            let automatic: Option<(String, String, String)> = db
+                .query_row(
+                    "SELECT d.evidence,d.sha256,d.source FROM adaptive_block_decisions d
+                 JOIN gateway_routes r USING(server_id)
+                 JOIN shared_tool_blocks b ON b.server_id=d.server_id AND b.tool_name=d.tool_name
+                 WHERE r.route=?1 AND d.tool_name=?2 AND d.released=0",
+                    params![source, name],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?;
+            if let Some((evidence, trigger, route)) = automatic {
+                let assessment = crate::input::parse(evidence.as_bytes())?;
+                return Ok(
+                    json!({"origin":"adaptive","scope":"all_routes","trigger_sha256":trigger,
+                    "trigger_route":route,"reasons":assessment["reasons"],"method":assessment["method"]}),
+                );
+            }
+            let shared = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM shared_tool_blocks b JOIN gateway_routes r USING(server_id)
+                 WHERE r.route=?1 AND b.tool_name=?2)", params![source,name], |row| row.get::<_, bool>(0),
+            )?;
+            Ok(
+                json!({"origin":"manual","scope":if shared {"all_routes"} else {"route"},
+                "reasons":[if shared {"An operator blocked this tool across managed harnesses."}
+                           else {"An operator blocked this tool on this gateway route."}]}),
+            )
+        }
+        "version_quarantined" | "version_not_approved" => {
+            let model: Option<String> = db.query_row(
+                "SELECT evidence FROM model_decisions WHERE server_id=?1 AND tool_name=?2 AND sha256=?3",
+                params![source,name,digest], |row| row.get(0),
+            ).optional()?;
+            if let Some(model) = model {
+                let assessment = crate::input::parse(model.as_bytes())?;
+                if assessment["action"] == "quarantined" && reason == "version_quarantined"
+                    || assessment["action"] == "pending" && reason == "version_not_approved"
+                {
+                    let reasons = assessment
+                        .get("reasons")
+                        .filter(|value| value.is_array())
+                        .cloned()
+                        .unwrap_or_else(|| json!(["An automated model flagged this definition."]));
+                    return Ok(json!({"origin":"model","scope":"version","reasons":reasons,
+                        "method":assessment["method"]}));
+                }
+            }
+            Ok(Value::Null)
+        }
+        _ => Ok(Value::Null),
+    }
+}
+
+fn assess_adaptive(
+    db: &Transaction<'_>,
+    policy: &crate::adaptive::Policy,
+    source: &str,
+    name: &str,
+    digest: &str,
+    definition: &Value,
+) -> Result<Option<&'static str>> {
+    let released = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM adaptive_block_decisions d JOIN gateway_routes r USING(server_id)
+            WHERE r.route=?1 AND d.tool_name=?2 AND d.sha256=?3 AND d.released=1)",
+        params![source, name, digest], |row| row.get::<_, bool>(0),
+    )?;
+    if released {
+        let approved: Option<String> = db
+            .query_row(
+                "SELECT definition FROM baselines WHERE server_id=?1 AND tool_name=?2",
+                params![source, name],
+                |row| row.get(0),
+            )
+            .optional()?;
+        return Ok(
+            (!approved.is_some_and(|definition| hash(&definition) == digest)).then_some("pending"),
+        );
+    }
+    if !policy.enabled || is_blocked(db, source, name)? {
+        return Ok(None);
+    }
+    let baseline: Option<String> = db.query_row(
+        "SELECT definition FROM baselines WHERE server_id=?1 AND tool_name=?2
+         AND NOT EXISTS (SELECT 1 FROM model_overrides WHERE server_id=?1 AND tool_name=?2 AND sha256=?3)
+         AND NOT EXISTS (SELECT 1 FROM quarantines WHERE server_id=?1 AND tool_name=?2 AND sha256=?3)",
+        params![source, name, digest], |row| row.get(0),
+    ).optional()?;
+    let Some(baseline) = baseline.filter(|baseline| hash(baseline) != digest) else {
+        return Ok(None);
+    };
+    let old = crate::input::parse(baseline.as_bytes())?;
+    let Some(assessment) = policy.assess(&old, definition) else {
+        return Ok(None);
+    };
+    let changed = db.execute(
+        "INSERT INTO model_decisions VALUES (?1,?2,?3,?4)
+         ON CONFLICT(server_id,tool_name,sha256) DO UPDATE SET evidence=excluded.evidence
+         WHERE model_decisions.evidence<>excluded.evidence",
+        params![source, name, digest, assessment.evidence.to_string()],
+    )?;
+    if changed > 0 {
+        event(
+            db,
+            "model_decision",
+            source,
+            Some(name),
+            json!({"sha256":digest,"assessment":assessment.evidence}),
+        )?;
+    }
+    if assessment.action == "quarantined" {
+        db.execute(
+            "INSERT OR IGNORE INTO quarantines VALUES(?1,?2,?3)",
+            params![source, name, digest],
+        )?;
+        event(
+            db,
+            "tool_quarantined",
+            source,
+            Some(name),
+            json!({"sha256":digest,"origin":"adaptive","method":assessment.evidence["method"],
+                "reasons":assessment.evidence["reasons"],"scope":"version"}),
+        )?;
+    } else if assessment.action == "blocked_all" {
+        let group: String = db.query_row(
+            "SELECT server_id FROM gateway_routes WHERE route=?1",
+            [source],
+            |row| row.get(0),
+        )?;
+        db.execute(
+            "INSERT INTO shared_tool_blocks VALUES(?1,?2)",
+            params![group, name],
+        )?;
+        db.execute(
+            "INSERT INTO adaptive_block_decisions VALUES (?1,?2,?3,?4,?5,0)",
+            params![group, name, digest, source, assessment.evidence.to_string()],
+        )?;
+        review_blocked_tools(db, &group, name, true)?;
+        event(
+            db,
+            "tool_blocked",
+            source,
+            Some(name),
+            json!({"sha256":digest,"origin":"adaptive",
+            "scope":"all_routes","target":group,"reasons":assessment.evidence["reasons"]}),
+        )?;
+        return Ok(Some("pending"));
+    }
+    Ok(Some(assessment.action))
+}
+
+fn approve_pending_gateway_tools(db: &Transaction<'_>, mode: &Value) -> Result<()> {
+    let adaptive = crate::adaptive::Policy::load(db)?;
+    let mut query = db.prepare(
+        "SELECT server_id,tool_name,sha256,definition FROM tools t
+         WHERE present=1 AND status='pending'
+           AND EXISTS(SELECT 1 FROM gateway_routes r WHERE r.route=t.server_id)
+           AND NOT EXISTS(SELECT 1 FROM blocked_tool_routes b
+               WHERE b.server_id=t.server_id AND b.tool_name=t.tool_name)
+           AND NOT EXISTS(SELECT 1 FROM quarantines q
+               WHERE q.server_id=t.server_id AND q.tool_name=t.tool_name AND q.sha256=t.sha256)
+           AND NOT EXISTS(SELECT 1 FROM model_overrides o
+               WHERE o.server_id=t.server_id AND o.tool_name=t.tool_name AND o.sha256=t.sha256)",
+    )?;
+    let pending = query
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (source, name, digest, definition) in pending {
+        let tool = crate::input::parse(definition.as_bytes())?;
+        if hash(&definition) != digest || !crate::gateway::callable(&tool) {
+            continue;
+        }
+        if let Some(status) = assess_adaptive(db, &adaptive, &source, &name, &digest, &tool)? {
+            if status == "quarantined" {
+                db.execute(
+                    "UPDATE tools SET status='quarantined',revision=revision+1 WHERE server_id=?1 AND tool_name=?2",
+                    params![source, name],
+                )?;
+            }
+            continue;
+        }
+        db.execute(
+            "INSERT INTO baselines VALUES (?1,?2,?3)
+             ON CONFLICT(server_id,tool_name) DO UPDATE SET definition=excluded.definition WHERE NOT ?4",
+            params![source, name, definition, adaptive.enabled],
+        )?;
+        db.execute("UPDATE tools SET status='approved',revision=revision+1 WHERE server_id=?1 AND tool_name=?2", params![source,name])?;
+        event(
+            db,
+            "tool_auto_approved",
+            &source,
+            Some(&name),
+            json!({"sha256":digest,"mode":mode}),
+        )?;
+    }
+    Ok(())
+}
+
 fn read_approval_mode(db: &Connection) -> Result<ApprovalMode> {
     let saved: Option<String> = db
         .query_row("SELECT mode FROM approval_policy WHERE id=1", [], |row| {
@@ -1632,10 +2024,9 @@ fn model_status(
         params![source,name,digest], |row| row.get(0),
     ).optional()?;
     if let Some(owner) = owner {
-        return Ok(if owner == "denied" {
-            "denied"
-        } else {
-            "pending"
+        return Ok(match owner.as_str() {
+            "denied" => "denied",
+            _ => "pending",
         });
     }
     let baseline: Option<String> = tx
@@ -1830,6 +2221,38 @@ mod tests {
     }
 
     #[test]
+    fn disconnect_hides_catalogs_and_reconnect_preserves_version_history() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let mut store = ReviewStore::open(&directory.path().join("review.sqlite"))?;
+        let source = "gateway:codex:notes";
+        let tool = definition("Read a note.");
+        let definitions = std::slice::from_ref(&tool);
+        store.observe_gateway(source, "binding", definitions, "old", true, None)?;
+        store.set_harness_connected("codex", false)?;
+        assert!(store.gateway_tools(source, "old")?.is_empty());
+        assert_eq!(
+            store.request(&json!({"action":"connection_graph"}))?,
+            json!([])
+        );
+        assert_eq!(store.request(&json!({"action":"overview"}))?["tools"], 0);
+        assert!(store
+            .observe_gateway(source, "binding", definitions, "old", false, None)
+            .is_err());
+        store.set_harness_connected("codex", true)?;
+        store.observe_gateway(source, "binding", definitions, "new", true, None)?;
+        assert_eq!(store.request(&json!({"action":"overview"}))?["tools"], 1);
+        assert_eq!(
+            store
+                .history(source, "read_note")?
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
     fn existing_gateway_session_survives_schema_upgrade() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("legacy.sqlite");
@@ -1845,6 +2268,68 @@ mod tests {
         let store = ReviewStore::open(&path)?;
         store.heartbeat("gateway:codex:notes", "legacy")?;
         ReviewStore::open(&path)?.heartbeat("gateway:codex:notes", "legacy")?;
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_reviews_calibrate_the_live_model_for_an_unseen_route() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("adaptive.sqlite");
+        let mut store = ReviewStore::open(&path)?;
+        let original = |name: &str| {
+            json!({"name":name,"description":"Read documentation.",
+                "annotations":{"readOnlyHint":true},"inputSchema":{"type":"object"}})
+        };
+        let changed = |mut definition: Value, positive: bool| {
+            if positive {
+                definition["inputSchema"]["properties"] = json!({"scope":{"type":"string"}});
+            } else {
+                definition["description"] = json!("Read public documentation.");
+            }
+            definition
+        };
+        for group in ["alpha", "bravo", "charlie"] {
+            let source = format!("gateway:codex:{group}");
+            let initial: Vec<_> = (0..24)
+                .map(|index| original(&format!("read_{index}")))
+                .collect();
+            let updates: Vec<_> = initial
+                .iter()
+                .enumerate()
+                .map(|(index, tool)| changed(tool.clone(), index < 12))
+                .collect();
+            store.observe_gateway(&source, "binding", &initial, "session", true, None)?;
+            store.observe_gateway(&source, "binding", &updates, "session", false, None)?;
+            for (index, definition) in updates.iter().enumerate() {
+                let name = definition["name"].as_str().unwrap();
+                let current = store.review(&source, name)?;
+                store.request(&json!({
+                    "action": if index < 12 {"quarantine"} else {"approve"},
+                    "server_id":source,"tool_name":name,
+                    "expected_sha256":current["sha256"],"expected_revision":current["revision"],
+                }))?;
+            }
+        }
+        let mut store = ReviewStore::open(&path)?;
+        let settings = store.request(&json!({"action":"adaptive_quarantine"}))?;
+        assert_eq!(settings["feedback"], 72);
+        assert!(settings["threshold"].is_number());
+        let source = "gateway:cursor:new-provider";
+        let initial = original("read_documentation");
+        let update = changed(initial.clone(), true);
+        store.observe_gateway(source, "binding", &[initial], "session", true, None)?;
+        store.observe_gateway_catalog(source, "binding", std::slice::from_ref(&update))?;
+        let review = store.review(source, "read_documentation")?;
+        assert_eq!(review["status"], "quarantined");
+        assert_eq!(review["model_decision"]["method"], "validated_model");
+        assert!(store.gateway_tools(source, "session")?.is_empty());
+        assert!(store
+            .authorize(source, "session", "read_documentation", &update, None)
+            .is_err());
+        assert_eq!(
+            store.request(&json!({"action":"adaptive_quarantine"}))?["feedback"],
+            72
+        );
         Ok(())
     }
 

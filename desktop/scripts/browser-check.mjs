@@ -31,6 +31,10 @@ await mkdir(output, { recursive: true });
 const executablePath = process.env.DRIFTGUARD_BROWSER_EXECUTABLE;
 const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
 const page = await browser.newPage({ viewport: { width: 1380, height: 900 }, reducedMotion: 'reduce' });
+await page.emulateMedia({ colorScheme: 'light' });
+await page.addInitScript(() => {
+  if (!localStorage.getItem('driftguard.theme.v1')) localStorage.setItem('driftguard.theme.v1', 'light');
+});
 const errors = [];
 const external = [];
 page.on('pageerror', error => errors.push(error.message));
@@ -83,8 +87,8 @@ async function checkRustConnection(engine) {
       + `\n[mcp_servers.notes]\ncommand = ${JSON.stringify(engine)}\nargs = ["sample-server"]\n`);
     await tab.reload();
     await tab.getByRole('heading', { name: 'MCP graph', exact: true }).waitFor();
-    await tab.getByRole('button', { name: 'Codex · Review only', exact: true }).waitFor();
-    await tab.getByRole('button', { name: 'notes · Review source', exact: true }).waitFor();
+    await tab.getByRole('button', { name: 'Codex · Codex', exact: true }).first().waitFor();
+    await tab.getByRole('button', { name: 'notes · Codex', exact: true }).waitFor();
     assert.equal((await bridge({ action: 'live_status' })).data.clients, 0);
     check('The Rust desktop discovers existing MCPs at startup without a client session', true);
     await tab.getByRole('button', { name: 'MCP connections', exact: true }).click();
@@ -131,6 +135,25 @@ async function checkRustConnection(engine) {
     await tab.getByText('Monitoring settings saved.', { exact: true }).waitFor();
     await auditAccessibility('mcp-monitoring-settings', tab);
     assert.equal((await bridge({ action: 'monitoring_settings' })).data.active_seconds, 5);
+    await tab.getByText('Automatic MCP approvals', { exact: true }).click();
+    const automatic = tab.getByRole('checkbox', { name: 'Quarantine high-risk changes on gateway routes' });
+    const shared = tab.getByRole('checkbox', { name: 'Block across harnesses when both risk checks match' });
+    await tab.getByText('0 labeled reviews collected.', { exact: false }).waitFor();
+    assert.ok(await automatic.isChecked());
+    const toggle = async (checkbox, label, checked) => {
+      await checkbox.click();
+      await tab.waitForFunction(({ label, checked }) => {
+        const setting = [...document.querySelectorAll('input[type=checkbox]')].find(field =>
+          field.parentElement?.textContent?.includes(label));
+        return setting && setting.checked === checked && !setting.disabled;
+      }, { label, checked });
+    };
+    await toggle(shared, 'Block across harnesses', false);
+    assert.equal((await bridge({ action: 'adaptive_quarantine' })).data.block_across_harnesses, false);
+    await toggle(shared, 'Block across harnesses', true);
+    await toggle(automatic, 'Quarantine high-risk changes', false);
+    assert.equal((await bridge({ action: 'adaptive_quarantine' })).data.enabled, false);
+    check('The desktop controls quarantine and cross-harness blocks independently', true);
 
     assert.equal((await exchange({ id: 3, method: 'tools/call', params: { name: 'read_sample', arguments: {} } }))
       .result.content[0].text, 'DriftGuard live integration check\n');
@@ -141,7 +164,13 @@ async function checkRustConnection(engine) {
       .find(event => event.event === 'catalog_observed' && event.server_id === 'gateway:codex:driftguard-sample');
     await log.getByText('Call completed', { exact: true }).waitFor();
     await graph.locator('button[data-tone="completed"]').filter({ hasText: 'read_sample' }).waitFor();
-    await graph.getByText(/Last catalog check .* · 5 s checks/).waitFor();
+    await graph.locator('[data-kind="workspace"][data-tone="completed"]').waitFor();
+    await graph.locator('[data-kind="gateway"][data-tone="completed"]').waitFor();
+    assert.equal(await graph.locator('[data-kind="harness"]').count(), 1);
+    const latestCall = graph.getByRole('status').filter({ hasText: 'Completed' });
+    await latestCall.getByText('read_sample', { exact: true }).waitFor();
+    await tab.getByRole('button', { name: 'New MCPs', exact: true }).click();
+    await tab.getByRole('button', { name: 'All activity', exact: true }).click();
     await log.getByText('Catalog checked', { exact: true }).first().waitFor();
     await log.getByRole('checkbox', { name: 'Show successful checks' }).uncheck();
     await log.getByText('Call completed', { exact: true }).waitFor();
@@ -158,7 +187,7 @@ async function checkRustConnection(engine) {
       await new Promise(done => setTimeout(done, 250));
     }
     check('A live tool call highlights its graph route and the active gateway rereads the saved check interval', checkedAutomatically);
-    await tab.getByRole('heading', { name: 'Sentinel · Time Machine', exact: true }).waitFor();
+    await tab.getByRole('heading', { name: 'Call history', exact: true }).waitFor();
     await tab.getByRole('combobox', { name: 'Managed route' }).selectOption('gateway:codex:driftguard-sample');
     await tab.getByRole('button', { name: 'Stop managed server', exact: true }).click();
     await tab.getByRole('button', { name: 'Stop server', exact: true }).click();
@@ -168,7 +197,7 @@ async function checkRustConnection(engine) {
       .error.data.reason, 'server_stopped');
     await log.getByText('Call blocked', { exact: true }).waitFor();
     check('The MCP activity log keeps policy outcomes visible when successful checks are hidden', true);
-    const recorder = tab.getByRole('region', { name: 'Sentinel · Time Machine' });
+    const recorder = tab.getByRole('region', { name: 'Call history' });
     await recorder.getByRole('button', { name: /read_sample.*blocked/ }).click();
     await recorder.getByText('The server was stopped across managed routes.', { exact: true }).waitFor();
     await recorder.getByText('Last successful call', { exact: false }).waitFor();
@@ -188,18 +217,19 @@ async function checkRustConnection(engine) {
     assert.deepEqual((await exchange({ id: 4, method: 'tools/list' })).result.tools, []);
     assert.ok((await exchange({ id: 5, method: 'tools/call', params: { name: 'read_sample', arguments: {} } })).error);
     await tab.getByRole('button', { name: 'MCP graph', exact: true }).click();
-    await tab.getByRole('button', { name: 'Codex · Active', exact: true }).click();
-    await tab.getByRole('button', { name: 'read_sample · Blocked · Codex', exact: true }).click();
+    await tab.getByRole('button', { name: 'read_sample · driftguard-sample · Blocked', exact: true }).click();
     await tab.getByRole('heading', { name: 'read_sample', exact: true }).waitFor();
     await tab.getByRole('button', { name: 'Zoom in', exact: true }).click();
-    await tab.getByRole('button', { name: 'Reset zoom', exact: true }).click();
+    await tab.getByRole('button', { name: 'Fit graph', exact: true }).click();
     await tab.getByRole('combobox', { name: 'Tool status', exact: true }).selectOption('needs_review');
-    await tab.getByText('No tools match these filters.', { exact: true }).waitFor();
+    const blockedNode = graph.getByRole('button', { name: 'read_sample · driftguard-sample · Blocked', exact: true });
+    assert.equal(await blockedNode.count(), 1);
+    assert.equal(await graph.locator('.graph-results button').filter({ hasText: 'driftguard-sample' }).count(), 0);
     await tab.getByRole('combobox', { name: 'Tool status', exact: true }).selectOption('blocked');
-    await tab.getByRole('button', { name: 'read_sample · Blocked · Codex', exact: true }).click();
+    await tab.getByRole('region', { name: 'MCP topology' }).getByRole('button', { name: 'read_sample · driftguard-sample · Blocked', exact: true }).click();
     await auditAccessibility('rust-mcp-graph', tab);
     await tab.screenshot({ path: fileURLToPath(new URL('mcp-graph-rust.png', output)) });
-    await tab.getByRole('button', { name: 'View tool activity', exact: true }).click();
+    await tab.getByRole('button', { name: 'Activity', exact: true }).click();
     await tab.getByText('read_sample · gateway:codex:driftguard-sample', { exact: true }).first().waitFor();
     await tab.getByRole('heading', { name: 'gateway call blocked', exact: true }).first().waitFor();
     for (let wait = 0; wait < 40 && !toolActivity.length; wait++) {
@@ -209,8 +239,8 @@ async function checkRustConnection(engine) {
       && request.tool_name === 'read_sample'));
     await tab.getByRole('button', { name: 'Clear tool filter', exact: true }).click();
     await tab.getByRole('button', { name: 'MCP graph', exact: true }).click();
-    await tab.getByRole('button', { name: 'read_sample · Blocked · Codex', exact: true }).click();
-    await tab.getByRole('button', { name: 'View version history', exact: true }).click();
+    await tab.getByRole('button', { name: 'read_sample · driftguard-sample · Blocked', exact: true }).click();
+    await tab.getByRole('button', { name: 'Version history', exact: true }).click();
     await tab.getByRole('button', { name: 'Version history', exact: true, pressed: true }).waitFor();
     await tab.getByRole('button', { name: 'Current review', exact: true }).click();
     await tab.getByRole('button', { name: 'Unblock all harnesses', exact: true }).click();
@@ -223,22 +253,27 @@ async function checkRustConnection(engine) {
     await ended;
     assert.equal((await bridge({ action: 'live_status' })).data.running, false);
     await tab.getByRole('button', { name: 'MCP graph', exact: true }).click();
-    await tab.getByRole('button', { name: 'Codex · Offline', exact: true }).waitFor();
+    await tab.getByRole('button', { name: 'Codex · Codex', exact: true }).first().waitFor();
     assert.ok((await bridge({ action: 'import_definitions', server_id: 'large-catalog', identity: 'fixture',
       tools: Array.from({ length: 350 }, (_, index) => ({
         name: `read_record_${String(index).padStart(3, '0')}`, inputSchema: { type: 'object' },
       })),
     })).ok);
-    await tab.getByRole('combobox', { name: 'Server', exact: true }).selectOption({ label: 'large-catalog (review source)' });
-    await tab.getByText('350 tools', { exact: true }).waitFor();
-    assert.equal(await tab.getByRole('button', { name: /read_record_.* · Needs review · Review only/ }).count(), 12);
-    await tab.getByRole('button', { name: 'Next', exact: true }).click();
-    await tab.getByRole('button', { name: 'read_record_012 · Needs review · Review only', exact: true }).waitFor();
-    await tab.getByRole('searchbox', { name: 'Find a tool in this server', exact: true }).fill('349');
-    await tab.getByRole('button', { name: 'read_record_349 · Needs review · Review only', exact: true }).waitFor();
+    const topology = tab.getByRole('region', { name: 'MCP topology' });
+    await topology.getByRole('button', { name: /read_record_349 · large-catalog/ }).waitFor();
+    assert.equal(await topology.getByRole('button', { name: /read_record_.* · large-catalog/ }).count(), 350);
+    await tab.getByRole('searchbox', { name: 'Search nodes' }).fill('349');
+    await tab.getByRole('searchbox', { name: 'Search nodes' }).press('Enter');
+    await tab.getByRole('heading', { name: 'read_record_349', exact: true }).waitFor();
+    const record = topology.getByRole('button', { name: /read_record_349 · large-catalog/ });
+    await record.locator('.graph-label').waitFor({ state: 'visible' });
+    await tab.getByRole('button', { name: 'Fit graph' }).click();
+    await record.locator('.graph-label').waitFor({ state: 'hidden' });
+    await tab.getByRole('searchbox', { name: 'Search nodes' }).fill('');
+    await tab.screenshot({ path: fileURLToPath(new URL('mcp-graph-catalog.png', output)) });
     await tab.setViewportSize({ width: 800, height: 780 });
     assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
-    check('The Rust graph searches a 350-tool catalog and keeps scrolling inside the graph', true);
+    check('The Rust graph searches a 350-tool catalog and exposes every tool without pagination', true);
     if (process.env.DRIFTGUARD_TEST_PYTHON) {
       const fixtures = [
         ['github.read_issue', 'GitHub'], ['canva.read_design', 'Canva'], ['plugin_creator.inspect', 'Plugin Creator'],
@@ -263,9 +298,9 @@ async function checkRustConnection(engine) {
       await tab.getByRole('heading', { name: 'github.read_issue', exact: true }).waitFor();
       assert.equal(await tab.getByRole('region', { name: 'Canva', exact: true }).count(), 0);
       await tab.getByRole('button', { name: 'MCP graph', exact: true }).click();
-      await tab.getByRole('combobox', { name: 'Server', exact: true }).selectOption({ label: 'Canva (review source)' });
-      await tab.getByRole('button', { name: 'canva.read_design · Needs review · Codex', exact: true }).click();
-      await tab.getByRole('button', { name: 'Open security review', exact: true }).click();
+      await tab.getByRole('searchbox', { name: 'Search nodes' }).fill('canva.read_design');
+      await tab.getByRole('searchbox', { name: 'Search nodes' }).press('Enter');
+      await tab.getByRole('button', { name: 'Review', exact: true }).click();
       await tab.getByRole('heading', { name: 'canva.read_design', exact: true }).waitFor();
       check('Codex connector groups are named and link to their original tool in connections, review, and graph', true);
     }
@@ -292,10 +327,10 @@ try {
   await page.getByRole('heading', { name: 'Overview', exact: true }).waitFor();
   check('Browser preview explicitly has no protected connections', await page.getByText(/Native gateway unavailable/).isVisible());
   await page.getByRole('button', { name: 'MCP graph', exact: true }).click();
-  await page.getByRole('heading', { name: 'No MCP connections to map yet', exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Explore guided demo', exact: true }).last().click();
-  await page.getByText('Guided demo · recorded definitions', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Recorded definitions', exact: false }).first().waitFor();
+  await page.getByRole('heading', { name: 'No MCPs found', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Open demo', exact: true }).last().click();
+  await page.getByText('Demo', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Review only', exact: false }).first().waitFor();
   await page.getByRole('button', { name: 'Exit demo', exact: true }).click();
   await page.screenshot({ path: fileURLToPath(new URL('overview-empty.png', output)), fullPage: true });
   await page.getByRole('button', { name: /Explore guided demo/ }).first().click();

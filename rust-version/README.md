@@ -18,10 +18,12 @@ npm run desktop:package:rust -- --bundles app
 open "src-tauri/target/release/bundle/macos/MCP DriftGuard Rust.app"
 ```
 
-To try hosted connectors, sign in to Codex on this Mac, then open
-**MCP connections → Gateway servers → Connect Codex hosted apps**.
-Choose **Launch gateway-only Codex** and complete its separate sign-in if
-prompted. Available tools depend on the signed-in account and gateway policy.
+For hosted connectors, sign in to Codex on this Mac. Open
+**MCP connections → Gateway servers → Launch gateway-only Codex** and
+complete the separate sign-in if prompted. The launcher checks compatible
+user-level Codex entries, registered gateway servers, and the hosted route.
+Each launch retries registered routes. Unsupported configurations and startup failures appear in the launch report.
+The isolated session offers verified gateway routes only. Available tools depend on the signed-in account and gateway policy.
 Check **MCP graph → MCP activity log** for calls through the gateway.
 
 ### Other platforms and development
@@ -52,12 +54,11 @@ stdio entries and supported HTTPS entries authenticated with a bearer
 environment variable. It reports skipped entries, including Codex-hosted apps
 and remote OAuth connections. **Restore direct connections** undoes routing.
 
-In **Settings → Automatic MCP approvals**, choose declared read-only tools
-(the default), all compatible first-seen tools, or manual approval. This policy
-applies to managed harness routes. Changes to existing definitions go through
-the configured decision model or review. Explicit blocks and quarantines take
-precedence. Hosted apps such as those under Codex's `codex_apps` catalog
-require access controls in Codex itself.
+In **Settings → Automatic MCP approvals**, **Approve all eligible tools**
+approves compatible pending definitions immediately and handles eligible tools
+on later catalog checks. Explicit blocks, denials, and quarantines take
+precedence. When a decision model is configured, it evaluates new versions
+of existing tools. You can also choose read-only, first-seen, or manual approval.
 
 **MCP connections → Gateway servers** registers a local stdio command or an
 HTTPS MCP endpoint in the shared SQLite workspace. Saving checks its tool
@@ -65,7 +66,8 @@ catalog. The graph shows configured servers even before a harness attaches.
 Select Codex, Claude Code, Cursor, Antigravity, Gemini CLI, OpenCode, or
 VS Code / Copilot and click **Add to harness**. Open a new harness session
 to use that server. Other stdio clients can use the generated entry under
-**Harness configuration**.
+**Harness configuration**. **Test connection** checks a registered server's
+catalog and gives a policy preview for its tools without invoking them.
 
 Use **Connect Codex hosted apps** to register a broker backed by your
 signed-in local Codex runtime. In **Gateway-only Codex**, the native hosted
@@ -83,7 +85,9 @@ environment variables. Configure those variables before launching the desktop
 and the harness. HTTPS bearer tokens use the OS credential store. For
 Codex-managed OAuth connections, **Sign in** delegates browser authorization
 to Codex. That OAuth session applies to Codex's connection. Gateway HTTPS
-routes support public access and bearer tokens.
+routes support public access and bearer tokens. For a managed macOS gateway,
+use the installer's [provider sign-in commands](../docs/MANAGED_CODEX.md#sign-in-to-a-provider)
+to keep the provider's OAuth grant in DriftGuard.
 
 The desktop discovers enabled MCP servers at startup and when a client is
 connected. It queries Codex’s runtime catalog, including tools exposed through
@@ -212,6 +216,40 @@ Existing route-only blocks can be cleared with **Clear route block**. Clients
 that connect directly to an upstream server are outside this policy.
 
 ## Automatic decisions
+
+Automatic quarantine starts enabled for managed gateway routes. On each
+catalog refresh, the engine compares changes with the approved baseline.
+New instructions to disregard security controls or disclose credentials
+to an external destination can quarantine the exact version before it
+appears in discovery or reaches the upstream. Changes that weaken a
+read-only declaration and add execution or destructive behavior can be
+held for review. When both severe signals match, the default policy blocks
+the same server and tool across current and future managed harness routes.
+Review evidence and the activity log show the matching signals. Call history
+saves the policy at the time of denial. Automatic approvals preserve the baseline. An explicit
+approval establishes a new baseline.
+
+The local logistic model refits when explicit approvals or quarantines
+provide new feedback on changed definitions. DriftGuard saves bounded
+numeric features and deduplicates labels across routes for the same server.
+Automated decisions produce no training labels. Releasing a quarantine
+withdraws an earlier quarantine label when one exists.
+
+Learned enforcement starts after testing on held-out server groups with
+both labels represented. The gate requires at least eight detected
+quarantine examples and zero false positives in that validation sample.
+Until then, the built-in policy handles automatic quarantine. Calibration
+metrics describe the local review sample. **Settings → Automatic MCP approvals**
+shows calibration progress and controls automatic quarantine and shared blocks.
+Use **Release to review** for a quarantine and **Unblock all harnesses** for a
+shared block. The exact definition that triggered a released shared block
+returns to review, and a new changed definition can be assessed on its own.
+
+The managed HTTPS service refreshes registered catalogs at the discovery
+interval even between client sessions. Every forwarded call also checks
+the current definition. [Managed quarantine settings](../docs/MANAGED_CODEX.md#automatic-quarantine)
+
+### Optional model artifact
 
 A workspace can run a locally trained binary logistic model on updates to a
 tool with an owner-approved baseline. The score can quarantine a version,

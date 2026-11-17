@@ -28,6 +28,7 @@ const ACTIONS: &[&str] = &[
     "link_gateway_server_codex",
     "link_gateway_server",
     "check_gateway_server",
+    "gateway_policy_preview",
     "codex_mcp_sign_in",
     "overview",
     "connection_graph",
@@ -35,6 +36,8 @@ const ACTIONS: &[&str] = &[
     "monitoring_settings",
     "approval_mode",
     "set_approval_mode",
+    "adaptive_quarantine",
+    "set_adaptive_quarantine",
     "route_codex_mcps",
     "restore_codex_mcps",
     "set_monitoring_settings",
@@ -117,6 +120,7 @@ fn validate_request(request: &Value) -> Result<Vec<u8>, String> {
         | "connection_graph"
         | "monitoring_settings"
         | "approval_mode"
+        | "adaptive_quarantine"
         | "route_codex_mcps"
         | "restore_codex_mcps"
         | "sentinel_clear"
@@ -139,13 +143,15 @@ fn validate_request(request: &Value) -> Result<Vec<u8>, String> {
         ],
         "remove_gateway_server"
         | "link_gateway_server_codex"
+        | "gateway_policy_preview"
         | "check_gateway_server"
         | "codex_mcp_sign_in" => &["action", "server_id"],
         "link_gateway_server" => &["action", "server_id", "harness"],
-        "launch_gateway_only_codex" => &["action", "open_terminal"],
+        "launch_gateway_only_codex" => &["action", "open_terminal", "import_codex"],
         "set_approval_mode" => &["action", "mode"],
+        "set_adaptive_quarantine" => &["action", "enabled", "block_across_harnesses"],
         "set_monitoring_settings" => &["action", "settings"],
-        "mcp_activity" => &["action", "before_id", "include_checks"],
+        "mcp_activity" => &["action", "before_id", "include_checks", "category"],
         "sentinel_calls" => &["action", "before_id"],
         "sentinel_evidence" => &["action", "call_id"],
         "sentinel_stop" | "sentinel_resume" => &["action", "server_id"],

@@ -29,16 +29,26 @@ fn configuration(servers: &[Value]) -> DocumentMut {
             .map(|arg| arg.as_str().unwrap())
             .collect();
         entry["args"] = value(args);
+        entry["startup_timeout_sec"] = value(27);
+        if let Some(names) = server["env_vars"].as_array() {
+            let names: Array = names.iter().filter_map(Value::as_str).collect();
+            entry["env_vars"] = value(names);
+        }
         entries.insert(server["server_id"].as_str().unwrap(), Item::Table(entry));
     }
     config["mcp_servers"] = Item::Table(entries);
     config
 }
 
-async fn verify(executable: &Path, root: &Path, allowed: &BTreeSet<&str>) -> Result<Vec<Value>> {
+async fn verify(
+    executable: &Path,
+    root: &Path,
+    allowed: &BTreeSet<&str>,
+    env_names: &BTreeSet<&str>,
+) -> Result<Vec<Value>> {
     let profile = Profile::for_catalog(
         &json!({"server_id":"gateway-only","argv":[executable,"app-server","--strict-config"],
-            "cwd":root,"timeout_seconds":30,"max_message_bytes":16*1024*1024}),
+            "cwd":root,"timeout_seconds":30,"max_message_bytes":16*1024*1024,"pass_env":env_names}),
         &json!({"CODEX_HOME":root.join("home")}),
         root,
     )?;
@@ -134,19 +144,31 @@ fn quote(path: &Path) -> Result<String> {
     Ok(format!("'{}'", text.replace('\'', "'\"'\"'")))
 }
 
-pub fn launch(db: &Path, open_terminal: bool) -> Result<Value> {
+pub fn launch(db: &Path, open_terminal: bool, import_codex: bool) -> Result<Value> {
     if open_terminal && !cfg!(target_os = "macos") {
         return Err(ReviewError("Use the verified launch command in your terminal.").into());
     }
-    let rows = crate::servers::list(db)?;
+    let mut rows = crate::servers::list(db)?;
+    if import_codex
+        && !rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["server_id"] == crate::codex_hosted::SERVER)
+    {
+        let codex_home = crate::harness::codex_home()?;
+        if codex_home.join("config.toml").is_file() {
+            rows = crate::servers::register_codex_hosted(db)?;
+        }
+    }
     let servers = rows.as_array().unwrap();
-    if servers.is_empty() {
+    if servers.is_empty() && !import_codex {
         return Err(ReviewError("Register a gateway server before launching Codex.").into());
     }
     let (mut ready, skipped) = servers
         .iter()
         .cloned()
-        .partition::<Vec<_>, _>(|server| server["state"] == "catalog_ready");
+        .partition::<Vec<_>, _>(|server| import_codex || server["state"] == "catalog_ready");
     let mut skipped: Vec<_> = skipped
         .iter()
         .map(|server| {
@@ -155,9 +177,6 @@ pub fn launch(db: &Path, open_terminal: bool) -> Result<Value> {
             })
         })
         .collect();
-    if ready.is_empty() {
-        return Ok(json!({"opened":false,"servers":[],"skipped":skipped}));
-    }
     let (home, _) = crate::harness::home()?;
     let installed = home.join(".local/bin/codex");
     let executable = if installed.is_file() {
@@ -168,6 +187,19 @@ pub fn launch(db: &Path, open_terminal: bool) -> Result<Value> {
     let root = tempfile::Builder::new()
         .prefix("driftguard-codex-only-")
         .tempdir()?;
+    if import_codex {
+        let occupied = servers
+            .iter()
+            .filter_map(|row| row["server_id"].as_str().map(str::to_owned))
+            .collect();
+        let (imported, excluded) =
+            crate::harness::gateway_only_entries(db, root.path(), &occupied)?;
+        ready.extend(imported);
+        skipped.extend(excluded);
+    }
+    if ready.is_empty() {
+        return Ok(json!({"opened":false,"servers":[],"skipped":skipped}));
+    }
     let codex_home = root.path().join("home");
     std::fs::create_dir(&codex_home)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -182,7 +214,13 @@ pub fn launch(db: &Path, open_terminal: bool) -> Result<Value> {
             .iter()
             .filter_map(|server| server["server_id"].as_str())
             .collect();
-        let failed = runtime.block_on(verify(&executable, root.path(), &names))?;
+        let env_names = ready
+            .iter()
+            .filter_map(|server| server["env_vars"].as_array())
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let failed = runtime.block_on(verify(&executable, root.path(), &names, &env_names))?;
         if failed.is_empty() {
             break names.into_iter().map(str::to_owned).collect::<Vec<_>>();
         }

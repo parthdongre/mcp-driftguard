@@ -5,7 +5,7 @@ import { Icon } from './Icon';
 import type { BridgeAction, BridgeRequest, CatalogSync, ToolRecord } from './types';
 import { groupCatalog } from './catalog-connections';
 
-type Harness = { id: string; label: string; detected: boolean; installed: boolean; attached: number };
+type Harness = { id: string; label: string; detected: boolean; installed: boolean; catalog_visible?: boolean; attached: number };
 
 type LiveStatus = {
   engine?: 'rust'; pending?: number; catalog_tools?: number;
@@ -136,9 +136,9 @@ export function LiveConnection({ native, onChanged, onReview, onReviewConnection
             : client.detected ? 'Detected on this device' : 'Not detected'}</span></div>
         <div className="managed-harness-actions">
           {connected ? <span className={client.attached ? 'badge positive' : 'badge'}>{client.attached ? 'Connected' : 'Configured'}</span> : null}
-          {client.installed ? <button className="button subtle" disabled={!!busy || catalogSyncing}
+          {client.installed || client.catalog_visible ? <button className="button subtle" disabled={!!busy || catalogSyncing}
             aria-label={`Disconnect ${client.label}`} onClick={() => void act('live_disconnect', `Disconnecting ${client.label}…`, client.id)}>Disconnect</button> : null}
-          {!connected && (client.detected || client.installed) ? <button className="button primary" disabled={!!busy || catalogSyncing}
+          {!connected && (client.detected || client.installed || data.engine === 'rust') ? <button className="button primary" disabled={!!busy || catalogSyncing}
             aria-label={`${client.installed ? 'Reconnect' : 'Connect'} ${client.label}`}
             onClick={() => void act('live_connect', `Connecting ${client.label}…`, client.id)}>{client.installed ? 'Reconnect' : 'Connect'}</button> : null}
         </div>
@@ -154,7 +154,7 @@ export function LiveConnection({ native, onChanged, onReview, onReviewConnection
         </button>
       </div>
       {skippedRoutes.length ? <p className="harness-scope">Left on their existing connections: {skippedRoutes.join(', ')}</p> : null}
-      <p className="harness-scope">Codex-hosted apps are managed by Codex. DriftGuard can review their catalog.</p>
+      <p className="harness-scope">Gateway-only Codex can route supported hosted tools. Regular Codex can still use native connectors.</p>
     </> : null}
     {data ? <p className="harness-provider-note">Use OpenRouter or Ollama through your coding client’s model settings. DriftGuard handles MCP tool access.</p> : null}
     {data?.engine === 'rust' && data.harnesses.some(client => client.installed) ? <>
@@ -193,7 +193,7 @@ export function LiveConnection({ native, onChanged, onReview, onReviewConnection
     {connections.length ? <section className="observed-connections" aria-labelledby="observed-connections-heading">
       <h2 id="observed-connections-heading">Discovered MCP connections</h2>
       <ul className="managed-harness-list">{connections.map(group => <li key={group.id}>
-        <div><strong>{group.label}</strong><span>{group.tools.length} {group.tools.length === 1 ? 'tool' : 'tools'} · Review only</span></div>
+        <div><strong>{group.label}</strong><span>{group.tools.length} {group.tools.length === 1 ? 'tool' : 'tools'} · Direct or catalog-only access</span></div>
         <button className="button subtle" aria-label={`Review ${group.label} tools`} onClick={() => onReviewConnection(group.id)}>View tools</button>
       </li>)}</ul>
     </section> : null}

@@ -53,6 +53,124 @@ fn toml_value(entry: &Item) -> Value {
     json!({"command":command, "args":args})
 }
 
+pub(super) fn gateway_only_entries(
+    text: &str,
+    original: Option<&str>,
+    home: &std::path::Path,
+    db: &std::path::Path,
+    workspace: &std::path::Path,
+    occupied: &std::collections::BTreeSet<String>,
+) -> Result<(Vec<Value>, Vec<Value>)> {
+    let current = catalogs(Client::Codex, text)?;
+    let document = parse_toml(text)?;
+    let previous = original.map(parse_toml).transpose()?;
+    let previous_settings = original
+        .map(|text| catalogs(Client::Codex, text))
+        .transpose()?;
+    let mut ready = Vec::new();
+    let mut skipped = Vec::new();
+    let executable = std::env::current_exe()?;
+    for (name, settings) in current {
+        if settings["enabled"] == false
+            || matches!(
+                name.as_str(),
+                "driftguard" | "driftguard-rust" | "driftguard-filesystem"
+            )
+        {
+            continue;
+        }
+        let routed = crate::harness_catalog::routed_entry(&settings);
+        if routed && occupied.contains(&name) {
+            continue;
+        }
+        let (document, settings) = if routed {
+            match (
+                previous.as_ref(),
+                previous_settings
+                    .as_ref()
+                    .and_then(|items| items.get(&name)),
+            ) {
+                (Some(document), Some(settings)) => (document, settings.clone()),
+                _ => {
+                    skipped.push(json!({"server_id":name,"state":"unsupported_config"}));
+                    continue;
+                }
+            }
+        } else {
+            (&document, settings)
+        };
+        let table = document["mcp_servers"]
+            .as_table_like()
+            .and_then(|servers| servers.get(&name))
+            .and_then(Item::as_table_like);
+        if !crate::harness_catalog::configured_name(&name)
+            || occupied.contains(&name)
+            || name == crate::codex_hosted::SERVER
+            || table.is_none_or(|table| {
+                table.iter().any(|(key, _)| {
+                    !matches!(
+                        key,
+                        "command"
+                            | "args"
+                            | "cwd"
+                            | "url"
+                            | "env_vars"
+                            | "bearer_token_env_var"
+                            | "enabled"
+                            | "required"
+                            | "startup_timeout_sec"
+                            | "tool_timeout_sec"
+                    )
+                })
+            })
+        {
+            skipped.push(json!({"server_id":name,"state":"unsupported_config"}));
+            continue;
+        }
+        let Ok(profile) = crate::harness_catalog::configured_profile(&settings, &name, home) else {
+            skipped.push(json!({"server_id":name,"state":"unsupported_config"}));
+            continue;
+        };
+        let mut env: Vec<Value> = profile["pass_env"].as_array().cloned().unwrap_or_default();
+        if let Some(token) = profile.get("auth_token_env") {
+            env.push(token.clone());
+        }
+        if env.iter().any(|value| {
+            value.as_str().is_none_or(|name| {
+                name.is_empty()
+                    || !name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            })
+        }) {
+            skipped.push(json!({"server_id":name,"state":"unsupported_config"}));
+            continue;
+        }
+        let args = if routed {
+            json!(["--db", db, "serve", "--route", name])
+        } else {
+            let path = workspace.join(format!("upstream-{}.json", name.to_ascii_lowercase()));
+            // Keep profile filenames distinct even on case-insensitive filesystems.
+            let mut file = match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    skipped.push(json!({"server_id":name,"state":"unsupported_config"}));
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            serde_json::to_writer(&mut file, &profile)?;
+            json!(["--db", db, "serve", path, "--client", "codex"])
+        };
+        ready.push(json!({"server_id":name,"command":executable,"args":args,"env_vars":env}));
+    }
+    Ok((ready, skipped))
+}
+
 pub(super) fn route_toml(
     text: &str,
     home: &std::path::Path,
@@ -720,4 +838,49 @@ fn remove_json(
     };
     parse_json(client, &restored)?;
     Ok(restored)
+}
+
+#[cfg(test)]
+#[test]
+fn gateway_only_import_excludes_entries_with_native_auth_or_tool_policy() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = r#"
+[mcp_servers.public]
+url = "https://example.com/mcp"
+[mcp_servers.local]
+command = "example"
+env_vars = ["MCP_TOKEN"]
+[mcp_servers.oauth]
+url = "https://example.com/mcp"
+scopes = ["read"]
+[mcp_servers.restricted]
+command = "example"
+disabled_tools = ["delete"]
+[mcp_servers.disabled]
+command = "example"
+enabled = false
+"#;
+    let root = directory.path();
+    let db = root.join("test.sqlite");
+    let (ready, skipped) =
+        gateway_only_entries(config, None, root, &db, root, &Default::default()).unwrap();
+    assert_eq!(
+        ready
+            .iter()
+            .map(|row| row["server_id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["local", "public"]
+    );
+    assert_eq!(ready[0]["env_vars"], json!(["MCP_TOKEN"]));
+    assert_eq!(
+        skipped
+            .iter()
+            .map(|row| row["server_id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["oauth", "restricted"]
+    );
+    let profile: Value =
+        serde_json::from_slice(&std::fs::read(root.join("upstream-local.json")).unwrap()).unwrap();
+    assert_eq!(profile["argv"], json!(["example"]));
+    assert_eq!(profile["pass_env"], json!(["MCP_TOKEN"]));
 }

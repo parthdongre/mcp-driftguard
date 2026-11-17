@@ -68,12 +68,13 @@ pub struct Upstream {
 
 impl Upstream {
     pub fn open(config: &Value) -> Result<Self> {
-        Self::open_with_codex_home(config, None)
+        Self::open_with_codex_home(config, None, None)
     }
 
     pub(crate) fn open_with_codex_home(
         config: &Value,
         codex_home: Option<&std::path::Path>,
+        db: Option<&std::path::Path>,
     ) -> Result<Self> {
         let peer = if config["transport"] == "codex_hosted" {
             let home = config["codex_home"]
@@ -82,7 +83,7 @@ impl Upstream {
                 .ok_or(ReviewError("The hosted gateway profile has no Codex home."))?;
             Transport::CodexHosted(Box::new(crate::codex_hosted::Hosted::open(home)?))
         } else if config["transport"] == "http" {
-            Transport::Http(Box::new(HttpPeer::open(config)?))
+            Transport::Http(Box::new(HttpPeer::open_for_gateway(config, db)?))
         } else {
             Transport::Stdio(Box::new(Peer::open(Profile::load(config, codex_home)?)?))
         };
@@ -305,7 +306,7 @@ impl Upstream {
     }
 }
 
-struct Gateway {
+pub(crate) struct Gateway {
     upstream: Upstream,
     store: ReviewStore,
     source: String,
@@ -554,14 +555,57 @@ pub(crate) fn callable(tool: &Value) -> bool {
 }
 
 #[derive(Default)]
-struct Downstream {
+pub(crate) struct Downstream {
     initialized: bool,
     ready: bool,
     seen: BTreeSet<String>,
 }
 
+pub(crate) trait McpOperations {
+    fn list_changed(&self) -> bool;
+
+    async fn list_tools(&mut self, cursor: Option<&str>) -> Result<Value>;
+
+    async fn call_tool(
+        &mut self,
+        name: &str,
+        arguments: &Value,
+    ) -> Result<std::result::Result<Value, &'static str>>;
+}
+
+impl McpOperations for Gateway {
+    fn list_changed(&self) -> bool {
+        true
+    }
+
+    async fn list_tools(&mut self, cursor: Option<&str>) -> Result<Value> {
+        if cursor.is_some() {
+            return Err(ReviewError("This catalog does not use pagination.").into());
+        }
+        let _binding = self.check_binding()?;
+        self.refresh(false).await?;
+        Ok(json!({"tools":self.approved()?}))
+    }
+
+    async fn call_tool(
+        &mut self,
+        name: &str,
+        arguments: &Value,
+    ) -> Result<std::result::Result<Value, &'static str>> {
+        let _binding = self.check_binding()?;
+        let tools = self.refresh(false).await?;
+        self.last_use = Some(Instant::now());
+        self.verify_profile()?;
+        self.call(name, arguments, &tools).await
+    }
+}
+
 impl Downstream {
-    async fn handle(&mut self, gateway: &mut Gateway, message: Value) -> Result<Option<Value>> {
+    pub(crate) async fn handle(
+        &mut self,
+        gateway: &mut impl McpOperations,
+        message: Value,
+    ) -> Result<Option<Value>> {
         let id = &message["id"];
         let Some(method) = message["method"].as_str() else {
             return Ok(Some(error(id, -32600, "Invalid MCP request.")));
@@ -619,7 +663,7 @@ impl Downstream {
                         .is_some_and(|version| LEGACY.contains(&version)) =>
             {
                 self.initialized = true;
-                json!({"protocolVersion":params["protocolVersion"],"capabilities":{"tools":{"listChanged":true}},
+                json!({"protocolVersion":params["protocolVersion"],"capabilities":{"tools":{"listChanged":gateway.list_changed()}},
                     "serverInfo":client_info()})
             }
             "server/discover" if modern => {
@@ -627,10 +671,13 @@ impl Downstream {
                 "capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"private"})
             }
             "ping" => json!({}),
-            "tools/list" if fields.keys().all(|key| key == "_meta") => {
-                let _binding = gateway.check_binding()?;
-                gateway.refresh(false).await?;
-                let mut result = json!({"tools":gateway.approved()?});
+            "tools/list"
+                if fields
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "_meta" | "cursor"))
+                    && params.get("cursor").is_none_or(Value::is_string) =>
+            {
+                let mut result = gateway.list_tools(params["cursor"].as_str()).await?;
                 if modern {
                     result["ttlMs"] = json!(0);
                     result["cacheScope"] = json!("private");
@@ -656,11 +703,7 @@ impl Downstream {
                         "Expected tool arguments as an object.",
                     )));
                 }
-                let _binding = gateway.check_binding()?;
-                let tools = gateway.refresh(false).await?;
-                gateway.last_use = Some(Instant::now());
-                gateway.verify_profile()?;
-                match gateway.call(name, arguments, &tools).await? {
+                match gateway.call_tool(name, arguments).await? {
                     Ok(result) => result,
                     Err(reason) => {
                         let mut reply = error(
@@ -692,11 +735,11 @@ impl Downstream {
     }
 }
 
-fn error(id: &Value, code: i64, message: &str) -> Value {
+pub(crate) fn error(id: &Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
-fn emit(message: &Value) -> Result<()> {
+pub(crate) fn emit(message: &Value) -> Result<()> {
     let mut encoded = serde_json::to_vec(message)?;
     if encoded.len() as u64 >= MAX_LINE {
         encoded = serde_json::to_vec(&error(
@@ -712,8 +755,8 @@ fn emit(message: &Value) -> Result<()> {
     Ok(())
 }
 
-async fn serve_connected(gateway: &mut Gateway) -> Result<()> {
-    let (send, mut messages) = mpsc::channel(8);
+pub(crate) fn stdin_messages() -> mpsc::Receiver<Vec<u8>> {
+    let (send, messages) = mpsc::channel(8);
     // A dedicated stdin thread lets the async runtime exit on upstream failure
     // even when the coding client is waiting for more output.
     std::thread::spawn(move || {
@@ -732,6 +775,11 @@ async fn serve_connected(gateway: &mut Gateway) -> Result<()> {
             }
         }
     });
+    messages
+}
+
+async fn serve_connected(gateway: &mut Gateway) -> Result<()> {
+    let mut messages = stdin_messages();
     let signal = gateway.upstream.change_signal();
     let mut tick = time::interval(Duration::from_secs(2));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -846,6 +894,42 @@ async fn run_gateway(
     initial_binding: Option<std::fs::File>,
     registered: bool,
 ) -> Result<()> {
+    let mut gateway = connect_gateway(db, profile, client, config, codex_route, registered).await?;
+    drop(initial_binding);
+    let result = serve_connected(&mut gateway).await;
+    result.and(gateway.disconnect())
+}
+
+pub(crate) async fn open_registered(db: PathBuf, name: &str) -> Result<Gateway> {
+    let config = crate::servers::profile(&db, name)?;
+    let result =
+        connect_gateway(db.clone(), PathBuf::new(), None, config.clone(), None, true).await;
+    if let Err(error) = &result {
+        crate::servers::failure(&db, &config, error.as_ref())?;
+        ReviewStore::open(&db)?.catalog_check_failed(&format!("gateway:direct:{name}"))?;
+    }
+    result
+}
+
+impl Gateway {
+    pub(crate) fn disconnect(&mut self) -> Result<()> {
+        self.store.disconnect_gateway(&self.source, &self.session)
+    }
+
+    pub(crate) fn heartbeat(&self) -> Result<()> {
+        self.verify_profile()?;
+        self.store.heartbeat(&self.source, &self.session)
+    }
+}
+
+async fn connect_gateway(
+    db: PathBuf,
+    profile: PathBuf,
+    client: Option<String>,
+    config: Value,
+    codex_route: Option<String>,
+    registered: bool,
+) -> Result<Gateway> {
     let store = ReviewStore::open(&db)?;
     store.expire_sentinel_history()?;
     let model_artifact = store.model_artifact()?;
@@ -858,7 +942,7 @@ async fn run_gateway(
     } else {
         None
     };
-    let mut upstream = Upstream::open_with_codex_home(&config, codex_home.as_deref())?;
+    let mut upstream = Upstream::open_with_codex_home(&config, codex_home.as_deref(), Some(&db))?;
     upstream.initialize().await?;
     let source = format!(
         "gateway:{}:{}",
@@ -884,12 +968,10 @@ async fn run_gateway(
     };
     gateway.refresh(true).await?;
     if registered {
-        crate::servers::state(&gateway.db, &gateway.config, "catalog_ready")?;
+        if let Err(error) = crate::servers::state(&gateway.db, &gateway.config, "catalog_ready") {
+            let _ = gateway.disconnect();
+            return Err(error);
+        }
     }
-    drop(initial_binding);
-    let result = serve_connected(&mut gateway).await;
-    let cleanup = gateway
-        .store
-        .disconnect_gateway(&gateway.source, &gateway.session);
-    result.and(cleanup)
+    Ok(gateway)
 }

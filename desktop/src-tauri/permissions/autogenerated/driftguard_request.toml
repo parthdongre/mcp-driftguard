@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-driftguard-request"
+description = "Enables the driftguard_request command without any pre-configured scope."
+commands.allow = ["driftguard_request"]
+
+[[permission]]
+identifier = "deny-driftguard-request"
+description = "Denies the driftguard_request command without any pre-configured scope."
+commands.deny = ["driftguard_request"]

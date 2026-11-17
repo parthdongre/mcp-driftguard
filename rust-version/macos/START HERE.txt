@@ -1,0 +1,26 @@
+DriftGuard Mac Preview
+
+1. Extract this ZIP and open the “DriftGuard Mac Preview” folder. Drag “MCP DriftGuard Rust.app” into Applications.
+2. Install or update Codex CLI or Codex desktop. Close active Codex sessions before installing enforcement.
+3. Double-click “Install DriftGuard.command” and enter your macOS administrator password in Terminal. macOS may also ask to trust this Mac’s local gateway certificate and to let the credential helper read its login Keychain item.
+4. After setup reports a successful test call, quit and reopen Codex. Ask it to call “pilot-sample · read_sample” through DriftGuard.
+5. Run “Check Setup.command” to see the daemon, registered routes, and quarantine status. Run “Turn Off Enforcement.command” to restore the previous Codex policy, then restart Codex. You can run Install again to re-enable the policy.
+
+Setup generates a new TLS certificate and access token locally. It stages an unprivileged launchd service and checks the discovered Codex runtimes before applying the administrator policy. The test profile also checks that only the DriftGuard route exposes tools. Setup restores the previous policy if the test fails during activation.
+
+Fresh Codex sessions under this policy expose the registered gateway tools. The preview starts with one read-only pilot tool. Codex’s native apps and plugins are disabled while enforcement is active. Add other provider routes with the managed administrator CLI. Each provider may require its own credentials or sign-in.
+
+The desktop app uses its own workspace. Use the managed commands for the administrator-owned service and its separate policy database. The preview requires no separate Python, Node, or Rust installation.
+
+Administrator commands from Terminal
+
+  sudo /Library/DriftGuard/manager/driftguard-setup status
+  sudo /Library/DriftGuard/manager/driftguard-setup routes
+  sudo /Library/DriftGuard/manager/driftguard-setup add-https cloudflare-docs https://docs.mcp.cloudflare.com/mcp
+  sudo /Library/DriftGuard/manager/driftguard-setup check-route cloudflare-docs
+  sudo /Library/DriftGuard/manager/driftguard-setup quarantine-status
+
+The preview uses ad-hoc signing. It has no Apple Developer ID signature or notarization. macOS may require an explicit per-app exception in System Settings → Privacy & Security → Open Anyway. Verify the ZIP’s checksum with the sender before running it. Macs managed by an employer or school may prohibit that exception.
+
+Apple instructions
+https://support.apple.com/en-us/102445

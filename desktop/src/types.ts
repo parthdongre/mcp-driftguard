@@ -39,13 +39,21 @@ export interface TemporalEvidence {
   step_risk?: number; baseline_risk?: number; cusum_score?: number;
   alerted?: boolean; reasons?: string[]; versions_seen?: number;
 }
+export interface BlockPolicyEvidence {
+  origin: 'adaptive' | 'manual' | 'model';
+  scope: 'all_routes' | 'route' | 'version';
+  reasons: string[];
+  trigger_route?: string;
+  trigger_sha256?: string;
+}
 export interface Review extends ToolRecord {
   baseline_kind?: 'observed' | 'approved' | null;
   route_blocked?: boolean;
   shared_blocked?: boolean;
+  block_policy?: BlockPolicyEvidence;
   old_tool: ToolDefinition | null; new_tool: ToolDefinition;
   quarantine_active?: boolean;
-  model_decision?: { id: string; action: string; score: number };
+  model_decision?: { id: string; action: string; score: number; method?: string; reasons?: string[] };
   capability_delta?: Record<string, unknown> | null; temporal?: TemporalEvidence | null;
 }
 export interface HistoryVersion extends ToolRecord {
@@ -76,8 +84,8 @@ export interface Workspace {
   overview: Overview; tools: ToolRecord[]; activity: AuditEvent[];
 }
 export type BridgeAction = 'live_connect' | 'live_status' | 'live_verify' | 'live_disconnect' | 'live_run_codex' | 'live_cancel_codex' | 'host_catalog_import' | 'host_catalog_list' | 'harness_scan' | 'harness_fetch' | 'store_http_credential' | 'remove_http_credential' | 'runtime_info' | 'overview' | 'list_tools' | 'review' | 'history' | 'activity' |
-  'gateway_servers' | 'register_codex_hosted' | 'launch_gateway_only_codex' | 'save_gateway_server' | 'remove_gateway_server' | 'link_gateway_server_codex' | 'link_gateway_server' | 'check_gateway_server' | 'codex_mcp_sign_in' |
-  'approval_mode' | 'set_approval_mode' | 'route_codex_mcps' | 'restore_codex_mcps' |
+  'gateway_servers' | 'register_codex_hosted' | 'launch_gateway_only_codex' | 'save_gateway_server' | 'remove_gateway_server' | 'link_gateway_server_codex' | 'link_gateway_server' | 'check_gateway_server' | 'gateway_policy_preview' | 'codex_mcp_sign_in' |
+  'approval_mode' | 'set_approval_mode' | 'adaptive_quarantine' | 'set_adaptive_quarantine' | 'route_codex_mcps' | 'restore_codex_mcps' |
   'connection_graph' | 'mcp_activity' | 'monitoring_settings' | 'set_monitoring_settings' | 'sync_harness_catalogs' | 'harness_helpers' | 'tool_activity' | 'definition_alerts' | 'dismiss_definition_alerts' |
   'sentinel_calls' | 'sentinel_evidence' | 'sentinel_stop' | 'sentinel_resume' | 'sentinel_clear' |
   'import_definitions' | 'approve' | 'deny' | 'quarantine' | 'release_quarantine' | 'block_tool' | 'unblock_tool' |
@@ -94,9 +102,13 @@ export interface BridgeRequest {
   before_id?: number;
   settings?: MonitoringSettings;
   include_checks?: boolean;
+  category?: 'all' | 'new' | 'changes' | 'attention';
   call_id?: number;
   mode?: ApprovalMode;
+  enabled?: boolean;
+  block_across_harnesses?: boolean;
   open_terminal?: boolean;
+  import_codex?: boolean;
   transport?: 'stdio' | 'http';
   use_os_vault?: boolean;
   argv?: string[];
@@ -122,4 +134,4 @@ export interface McpActivityEvent extends Omit<AuditEvent, 'tool_name'> {
   detail: Record<string, unknown>;
 }
 
-export type ApprovalMode = 'manual' | 'read_only' | 'all_first_seen';
+export type ApprovalMode = 'manual' | 'read_only' | 'all_first_seen' | 'all_eligible';

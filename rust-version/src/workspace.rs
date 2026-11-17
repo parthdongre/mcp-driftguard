@@ -32,6 +32,12 @@ pub fn live(db: &Path, request: &Value) -> Result<Value> {
             };
             args.push(profile.into_os_string());
         }
+        if action == "live_disconnect" && client == "codex" {
+            crate::harness::run(
+                db,
+                [OsString::from("restore"), OsString::from(client)].into_iter(),
+            )?;
+        }
         let entry = crate::harness::run(db, args.into_iter())?;
         changed = Some((
             if action == "live_connect" {
@@ -67,6 +73,16 @@ pub fn live(db: &Path, request: &Value) -> Result<Value> {
     {
         let prefix = format!("gateway:{}:", entry["id"].as_str().unwrap_or_default());
         let installed = entry["connected"] == true;
+        let catalog_prefix = prefix.replacen("gateway:", "harness:", 1);
+        let catalog_visible = overview["server_list"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| {
+                row["server_id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with(&prefix) || id.starts_with(&catalog_prefix))
+            });
         let attached = if installed || entry["id"] == "codex" {
             health
                 .iter()
@@ -84,7 +100,7 @@ pub fn live(db: &Path, request: &Value) -> Result<Value> {
         clients += attached;
         harnesses.push(
             json!({"id":entry["id"],"label":entry["name"],"detected":entry["detected"],
-            "installed":installed,"attached":attached}),
+            "installed":installed,"attached":attached,"catalog_visible":catalog_visible}),
         );
     }
     let pending = store.pending_gateway_tools()?;
