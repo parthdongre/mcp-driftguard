@@ -106,7 +106,7 @@ export interface BridgeRequest {
   include_checks?: boolean;
   category?: 'all' | 'new' | 'changes' | 'attention';
   call_id?: number;
-  mode?: ApprovalMode;
+  mode?: ApprovalMode | AskMode | OutputMode;
   enabled?: boolean;
   block_across_harnesses?: boolean;
   open_terminal?: boolean;

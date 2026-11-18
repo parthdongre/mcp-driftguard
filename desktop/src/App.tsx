@@ -20,6 +20,7 @@ import { useEngineEvents } from './useEngineEvents';
 import { fallbackInterval } from './engine-events';
 import { McpActivity } from './McpActivity';
 import { ApprovalSettings, McpSettings, readGraphPreferences } from './McpSettings';
+import { ProtectionSettings } from './ProtectionSettings';
 import { Sentinel } from './Sentinel';
 import type { SentinelCall } from './Sentinel';
 import { Disclosure } from './Disclosure';
@@ -549,7 +550,7 @@ export default function App() {
         <div hidden={page !== 'research'}><AnnotationLab /></div>
 
         {page === 'settings' ? <div className="settings-layout">
-          {rustEngine && !demo ? <><ApprovalSettings /><McpSettings monitoring={monitoring} error={monitoringError}
+          {rustEngine && !demo ? <><ApprovalSettings /><ProtectionSettings /><McpSettings monitoring={monitoring} error={monitoringError}
             preferences={graphPreferences} onPreferences={next => {
               setGraphPreferences(next); setShowCatalogChecks(null);
             }}

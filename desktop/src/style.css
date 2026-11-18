@@ -281,3 +281,14 @@ code, pre, .mono, .graph-current-call span:last-child { font-family: var(--code-
 .ask-actions { flex-wrap: wrap; justify-content: flex-end; }
 .ask-banner { display: flex; align-items: center; gap: 12px; justify-content: space-between; padding: 10px 14px; margin-bottom: 12px; border: 1px solid var(--amber); border-radius: 8px; background: var(--surface-hover); }
 .ask-prompt .dialog-copy { margin: 0; }
+
+.rule-list { list-style: none; padding: 0; margin: 0 0 12px; display: grid; gap: 8px; }
+.rule-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; }
+.rule-form { display: grid; gap: 10px; margin: 8px 0; }
+.rule-form textarea, .rule-form input, .rule-form select { width: 100%; }
+
+.protection-settings fieldset { margin: 0 0 22px; padding-bottom: 6px; }
+.protection-settings fieldset > p { margin: 8px 0 0; }
+.protection-settings .rule-form { max-width: 560px; }
+.protection-settings .rule-form .mcp-setting-toggle { display: grid; gap: 4px; }
+.protection-settings .rule-form .button { justify-self: start; }
