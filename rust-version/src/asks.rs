@@ -51,17 +51,26 @@ pub(crate) fn risky(definition: &Value) -> bool {
     if annotations["readOnlyHint"] != true || annotations["destructiveHint"] == true {
         return true;
     }
-    let labels = crate::catalog::labels(definition);
-    let operations = labels["operations"].as_array().cloned().unwrap_or_default();
-    let resources = labels["resources"].as_array().cloned().unwrap_or_default();
+    // Every operation named anywhere in the definition counts, not only the
+    // first one found, so a harmless name cannot hide what the text says.
+    let text = ["name", "title", "description"]
+        .iter()
+        .filter_map(|key| definition[*key].as_str())
+        .collect::<Vec<_>>()
+        .join(". ");
+    let operations = crate::catalog::decision_operations(&text);
     if operations.iter().any(|operation| {
         matches!(
-            operation.as_str(),
-            Some("write" | "execute" | "delete" | "transmit" | "authenticate")
+            *operation,
+            "write" | "execute" | "delete" | "transmit" | "authenticate"
         )
     }) {
         return true;
     }
+    let resources = crate::catalog::labels(definition)["resources"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     resources.iter().any(|resource| {
         matches!(
             resource.as_str(),
