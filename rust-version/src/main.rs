@@ -5,6 +5,7 @@ mod audit;
 mod catalog;
 mod codex_catalog;
 mod codex_hosted;
+mod console;
 mod contracts;
 mod credentials;
 mod decision_model;
@@ -310,7 +311,30 @@ fn gateway_mode() -> Option<Result<(), Box<dyn std::error::Error>>> {
     })())
 }
 
+/// `--db PATH watch`: a long-lived channel for the desktop app.
+fn watch_mode() -> Option<ExitCode> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next()?.as_os_str() != "--db" {
+        return None;
+    }
+    let db = PathBuf::from(args.next()?);
+    if args.next()?.as_os_str() != "watch" || args.next().is_some() {
+        return None;
+    }
+    let result = absolute(&db)
+        .map_err(Into::into)
+        .and_then(|db| console::serve(&db));
+    Some(if result.is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("The watch channel could not start.");
+        ExitCode::FAILURE
+    })
+}
 fn main() -> ExitCode {
+    if let Some(code) = watch_mode() {
+        return code;
+    }
     if std::env::args_os().nth(1).as_deref() == Some("sample-server".as_ref())
         && std::env::args_os().nth(2).is_none()
     {
