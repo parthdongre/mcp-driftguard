@@ -88,6 +88,9 @@ with tempfile.TemporaryDirectory(prefix="driftguard-managed-test-") as directory
         original_engine = installed_engine.read_bytes()
         replacement_engine = root / "replacement"
         replacement_engine.write_bytes(b"replacement")
+        # Re-approving the sample needs a real engine. engine_upgrade_smoke.py covers it with one.
+        reapprove = patch.object(installer, "reapprove_sample", return_value=True)
+        reapprove.start()
         with patch.object(installer, "endpoint_catalog", side_effect=ValueError("Gateway offline")):
             try:
                 installer.upgrade_engine(paths, state, replacement_engine)
@@ -99,6 +102,7 @@ with tempfile.TemporaryDirectory(prefix="driftguard-managed-test-") as directory
         with patch.object(installer, "endpoint_catalog", return_value=1):
             installer.upgrade_engine(paths, state, replacement_engine)
         assert installed_engine.read_bytes() == replacement_engine.read_bytes()
+        reapprove.stop()
 
         server = "provider-docs"
         url = "https://example.test/mcp"

@@ -169,6 +169,35 @@ def remove_installation(paths):
         shutil.rmtree(root)
 
 
+SAMPLE_SERVER = "pilot-sample"
+SAMPLE_TOOL = "read_sample"
+# The definition the engine's built-in sample server reports. Only a tool that matches it exactly
+# is approved again after an engine upgrade.
+SAMPLE_DEFINITION = {
+    "annotations": {"readOnlyHint": True},
+    "description": "Read the fixed DriftGuard integration sample.",
+    "inputSchema": {"additionalProperties": False, "type": "object"},
+    "name": SAMPLE_TOOL,
+}
+
+
+def reapprove_sample(paths, state):
+    """The sample server runs the engine binary, so replacing the engine changes its identity and
+    revokes its approval. Approve it again when, and only when, it is still the built-in sample,
+    is waiting for review, and has not been blocked. A decision the user made is never undone."""
+    rows = service_request(paths, state, "gateway_servers")
+    if not any(row["server_id"] == SAMPLE_SERVER for row in rows):
+        return False
+    service_request(paths, state, "check_gateway_server", server_id=SAMPLE_SERVER)
+    review = service_request(paths, state, "review", server_id=f"gateway:direct:{SAMPLE_SERVER}",
+                             tool_name=SAMPLE_TOOL)
+    if review.get("definition") != SAMPLE_DEFINITION or review.get("status") != "pending" \
+            or review.get("blocked") or review.get("shared_blocked"):
+        return False
+    decide_tool(paths, state, "approve", SAMPLE_SERVER, SAMPLE_TOOL)
+    return True
+
+
 def upgrade_engine(paths, state, source):
     engine = paths.install / "driftguard-rust"
     limit = 128 * 1024 * 1024
@@ -182,6 +211,7 @@ def upgrade_engine(paths, state, source):
     service = f"system/{LABEL}"
     try:
         launchctl("kickstart", "-k", service)
+        reapprove_sample(paths, state)
         endpoint_catalog(paths, state["url"])
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         atomic_file(engine, previous, paths.owner, paths.group, 0o755)
