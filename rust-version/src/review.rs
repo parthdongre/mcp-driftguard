@@ -274,6 +274,7 @@ fn event(
         "INSERT INTO events(kind, source, tool, timestamp, detail) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![kind, source, tool, timestamp(), detail.to_string()],
     )?;
+    crate::audit::append(tx, tx.last_insert_rowid())?;
     Ok(())
 }
 
@@ -408,11 +409,23 @@ impl ReviewStore {
                 self.sentinel_stop(request, action == "sentinel_stop")
             }
             "sentinel_clear" => {
-                self.0.execute("DELETE FROM sentinel_calls WHERE ended_at IS NOT NULL OR NOT EXISTS(
+                let tx = self
+                    .0
+                    .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let removed = tx.execute("DELETE FROM sentinel_calls WHERE ended_at IS NOT NULL OR NOT EXISTS(
                     SELECT 1 FROM gateway_sessions g WHERE g.source=sentinel_calls.source AND g.session=sentinel_calls.session
                     AND julianday(g.heartbeat)>julianday('now','-315 seconds'))", [])?;
+                event(
+                    &tx,
+                    "call_history_cleared",
+                    "workspace",
+                    None,
+                    json!({"removed":removed}),
+                )?;
+                tx.commit()?;
                 Ok(json!({"cleared":true}))
             }
+            "verify_audit" => crate::audit::verify(&self.0, request),
             "overview" => self.overview(),
             "connection_graph" => self.connection_graph(),
             "list_tools" => self.list(request),
@@ -1620,10 +1633,21 @@ impl ReviewStore {
     }
 
     pub fn expire_sentinel_history(&self) -> Result<()> {
-        self.0.execute(
+        let tx = self.0.unchecked_transaction()?;
+        let removed = tx.execute(
             "DELETE FROM sentinel_calls WHERE started_at < ?1",
             [(Utc::now() - chrono::Duration::days(30)).to_rfc3339()],
         )?;
+        if removed > 0 {
+            event(
+                &tx,
+                "call_history_expired",
+                "workspace",
+                None,
+                json!({"removed":removed}),
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -2253,6 +2277,53 @@ mod tests {
         store.observe_gateway(source, "binding", &[changed.clone()], "one", false, None)?;
         assert!(store.gateway_tools(source, "one")?.is_empty());
         assert_eq!(store.review(source, "read_note")?["status"], "pending");
+        Ok(())
+    }
+
+    #[test]
+    fn the_event_log_is_chained_and_tampering_is_reported() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = ReviewStore::open(&dir.path().join("review.sqlite"))?;
+        let source = "gateway:codex:notes";
+        store.observe_gateway(
+            source,
+            "binding",
+            &[definition("Read a note.")],
+            "one",
+            true,
+            None,
+        )?;
+        let review = store.review(source, "read_note")?;
+        store.request(
+            &json!({"action":"approve","server_id":source,"tool_name":"read_note",
+            "expected_sha256":review["sha256"],"expected_revision":review["revision"]}),
+        )?;
+        let checked = store.request(&json!({"action":"verify_audit"}))?;
+        assert_eq!(checked["ok"], true, "{checked}");
+        assert!(checked["chained"].as_i64().unwrap() >= 2);
+
+        // Clearing call history is itself recorded in the chain.
+        store.request(&json!({"action":"sentinel_clear"}))?;
+        let after_clear = store.request(&json!({"action":"verify_audit"}))?;
+        assert_eq!(after_clear["ok"], true);
+        assert!(after_clear["chained"].as_i64() > checked["chained"].as_i64());
+        assert!(store
+            .request(&json!({"action":"activity"}))?
+            .to_string()
+            .contains("call_history_cleared"));
+
+        // Rewriting history, here by turning the approval into a denial, is reported.
+        let id: i64 = store.0.query_row(
+            "SELECT id FROM events WHERE kind='tool_approved'",
+            [],
+            |row| row.get(0),
+        )?;
+        store
+            .0
+            .execute("UPDATE events SET kind='tool_denied' WHERE id=?1", [id])?;
+        let tampered = store.request(&json!({"action":"verify_audit"}))?;
+        assert_eq!(tampered["ok"], false);
+        assert_eq!(tampered["first_bad_event"], id);
         Ok(())
     }
 
