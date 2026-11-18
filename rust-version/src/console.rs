@@ -56,6 +56,46 @@ fn pending_ids(asks: &Value) -> Vec<i64> {
         .collect()
 }
 
+/// Most automatic approvals announced in one event, so a burst stays readable.
+const MAX_ANNOUNCED_APPROVALS: usize = 20;
+
+/// Automatic approvals of changed tools recorded after event `after`, and the
+/// newest event id seen. Only same-capability approvals are announced; they are
+/// the ones a person did not see coming.
+fn automatic_approvals(connection: &Connection, after: i64) -> rusqlite::Result<(Vec<Value>, i64)> {
+    let newest: i64 =
+        connection.query_row("SELECT COALESCE(MAX(id),0) FROM events", [], |row| {
+            row.get(0)
+        })?;
+    let mut query = connection.prepare(
+        "SELECT id, source, tool, detail FROM events WHERE id>?1 AND id<=?2 AND kind='tool_auto_approved'
+         ORDER BY id LIMIT ?3",
+    )?;
+    let items = query
+        .query_map(
+            rusqlite::params![after, newest, MAX_ANNOUNCED_APPROVALS as i64],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
+        )?
+        .filter_map(|row| row.ok())
+        .filter_map(|(id, source, tool, detail)| {
+            let detail: Value = serde_json::from_str(&detail).ok()?;
+            (detail["mode"] == "same_capabilities").then(|| {
+                let server = source.rsplit(':').next().unwrap_or(&source).to_owned();
+                json!({"id":id,"source":source,"server_id":server,"tool_name":tool,
+                    "class":detail["class"],"reason":detail["reason"]})
+            })
+        })
+        .collect();
+    Ok((items, newest))
+}
+
 fn watch_database(db: PathBuf, out: Out) {
     let Ok(connection) = Connection::open(&db) else {
         return;
@@ -67,12 +107,20 @@ fn watch_database(db: PathBuf, out: Out) {
     };
     let mut last = version(&connection);
     let mut announced: Option<Vec<i64>> = None;
+    // Approvals made before the app started are history, not news.
+    let mut seen_event = automatic_approvals(&connection, i64::MAX).map_or(0, |(_, newest)| newest);
     loop {
         let current = version(&connection);
         let changed = current != last;
         last = current;
         if changed {
             send(&out, &json!({"event":"changed"}));
+            if let Ok((items, newest)) = automatic_approvals(&connection, seen_event) {
+                seen_event = newest;
+                if !items.is_empty() {
+                    send(&out, &json!({"event":"auto_approved","items":items}));
+                }
+            }
         }
         if changed || announced.is_none() {
             if let Ok(asks) = crate::asks::list(&connection) {
@@ -152,6 +200,50 @@ mod tests {
         let internal = reply(&json!(1), Err("secret path /home/someone/db".into()));
         assert_eq!(internal["ok"], false);
         assert!(!internal.to_string().contains("/home/someone"));
+    }
+
+    #[test]
+    fn only_new_same_capability_approvals_are_announced() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE events(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, source TEXT NOT NULL,
+                tool TEXT, timestamp TEXT NOT NULL, detail TEXT NOT NULL);",
+        )
+        .unwrap();
+        let add = |kind: &str, detail: Value| {
+            db.execute(
+                "INSERT INTO events(kind,source,tool,timestamp,detail) VALUES(?1,'gateway:codex:notes','read_note','t',?2)",
+                rusqlite::params![kind, detail.to_string()],
+            )
+            .unwrap();
+        };
+        add(
+            "tool_auto_approved",
+            json!({"mode":"same_capabilities","class":"wording_only","reason":"old"}),
+        );
+        let (_, start) = automatic_approvals(&db, i64::MAX).unwrap();
+        add(
+            "tool_auto_approved",
+            json!({"mode":"same_capabilities","class":"wording_only","reason":"Only the wording changed."}),
+        );
+        add("tool_auto_approved", json!({"mode":"all_eligible"}));
+        add("tool_approved", json!({}));
+        let (items, newest) = automatic_approvals(&db, start).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["server_id"], "notes");
+        assert_eq!(items[0]["reason"], "Only the wording changed.");
+        assert_eq!(
+            automatic_approvals(&db, newest).unwrap().0.len(),
+            0,
+            "never announced twice"
+        );
+        for _ in 0..30 {
+            add("tool_auto_approved", json!({"mode":"same_capabilities"}));
+        }
+        assert_eq!(
+            automatic_approvals(&db, newest).unwrap().0.len(),
+            MAX_ANNOUNCED_APPROVALS
+        );
     }
 
     #[test]

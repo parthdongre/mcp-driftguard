@@ -5,6 +5,7 @@ import { displayValue, formatTime } from './review-utils';
 import { statusLabel } from './bridge';
 import { Disclosure } from './Disclosure';
 import { CatalogLabels } from './ToolCatalog';
+import { changeClassLabel, changeHeadline, changeSentences, changeTone, gainChips, versionPath } from './change-summary';
 
 export const classLabels: Record<string, string> = {
   C0: 'No meaningful change', C1: 'Benign maintenance', C2: 'Capability expansion', C3: 'Suspicious drift',
@@ -36,6 +37,26 @@ export function DefinitionDiff({ oldTool, newTool, observed }: { oldTool: ToolDe
     <DefinitionColumn tool={newTool} compare={oldTool} /></div>;
 }
 
+function SinceApproved({ review }: { review: Review }) {
+  const summary = review.change_summary;
+  if (!summary) return null;
+  const chips = gainChips(summary);
+  const path = versionPath(review.versions_since_approval);
+  return <section className="since-approved" aria-labelledby="since-approved-heading">
+    <div className="since-approved-heading">
+      <h3 id="since-approved-heading">Since you approved it</h3>
+      <span className={`badge ${changeTone(summary.class)}`}>{changeClassLabel[summary.class] ?? summary.label}</span>
+    </div>
+    <p className="since-approved-headline">{changeHeadline(summary)}</p>
+    <p className="small">{summary.reason}</p>
+    {chips.length ? <div className="capability-chips" aria-label="Gained since approval">{chips.map(chip => <span key={chip}>{chip}</span>)}</div> : null}
+    {changeSentences(summary).length ? <ul className="since-approved-list">{changeSentences(summary).map(({ tone, item }) =>
+      <li key={`${tone}:${item.kind}:${item.subject}:${item.text}`} className={tone}><span className="sr-only">{tone === 'added' ? 'Gained: ' : tone === 'removed' ? 'Lost: ' : 'Changed: '}</span>{item.text}</li>)}</ul> : null}
+    {path ? <p className="small muted">Versions since approval: {path}</p> : null}
+    <p className="small muted">Compared with the version you approved{summary.approved_at ? ` on ${formatTime(summary.approved_at)}` : ''}. Read from the definition's text and schema; it does not prove what the server does.</p>
+  </section>;
+}
+
 export function ReviewPanel({ review, catalogTool, sourceLabel, onDecision, busy }: {
   review: Review; catalogTool?: ToolRecord; sourceLabel?: string;
   onDecision: (action: ReviewAction) => void; busy: boolean;
@@ -55,6 +76,7 @@ export function ReviewPanel({ review, catalogTool, sourceLabel, onDecision, busy
     </div>
       {catalogOnly ? <span className="badge" title="This source is outside the DriftGuard gateway">Catalog only</span> : null}
       <span className={`badge ${review.blocked || review.classification === 'C3' ? 'danger' : review.classification === 'C2' ? 'warning' : ''}`}>{review.blocked ? 'Blocked' : review.classification ? `${review.classification} · ${classLabels[review.classification]}` : review.old_tool ? statusLabel(review.status) : 'First observation'}</span></div>
+    <SinceApproved review={review} />
     <Disclosure title="Version details" className="review-disclosure"><p>{review.server_id}</p><div className="review-meta"><span>Revision {review.revision ?? '—'}</span><span>{formatTime(review.observed_at)}</span>
       <span className="mono" title={review.sha256}>SHA-256 {review.sha256.slice(0, 12)}…</span><span>{statusLabel(review.status)}</span></div></Disclosure>
     <Disclosure title="Review evidence" className="review-disclosure">

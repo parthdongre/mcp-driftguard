@@ -114,6 +114,18 @@ fn the_watch_channel_answers_requests_and_pushes_changes() {
     let cleared = next(&event("asks"));
     assert_eq!(cleared["asks"], json!([]));
 
+    // An automatic approval of a changed tool is announced once, with its reason.
+    connection
+        .execute(
+            "INSERT INTO events(kind,source,tool,timestamp,detail) VALUES('tool_auto_approved','gateway:codex:files',
+             'read_file','t','{\"mode\":\"same_capabilities\",\"class\":\"wording_only\",\"reason\":\"Only the wording changed.\"}')",
+            [],
+        )
+        .unwrap();
+    let approved = next(&event("auto_approved"));
+    assert_eq!(approved["items"][0]["tool_name"], "read_file");
+    assert_eq!(approved["items"][0]["reason"], "Only the wording changed.");
+
     // Closing the input ends the process.
     drop(input);
     assert!(child.wait().unwrap().success());

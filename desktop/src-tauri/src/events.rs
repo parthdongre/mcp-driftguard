@@ -31,6 +31,31 @@ pub fn notification_text(ask: &Value) -> Option<(String, String)> {
     ))
 }
 
+/// Text for a notification about a changed tool that was approved automatically.
+pub fn approval_notification_text(item: &Value) -> Option<(String, String)> {
+    let tool = item["tool_name"].as_str()?;
+    let server = item["server_id"].as_str().unwrap_or("a server");
+    let reason = item["reason"]
+        .as_str()
+        .unwrap_or("Only the wording changed.");
+    Some((
+        format!("{tool} changed and stayed approved"),
+        format!("{server}: {reason} Open Security review to see what changed."),
+    ))
+}
+
+/// Ids of automatic approvals already shown. Bounded, oldest dropped first.
+pub fn first_time(seen: &mut std::collections::VecDeque<i64>, id: i64) -> bool {
+    if seen.contains(&id) {
+        return false;
+    }
+    if seen.len() >= 200 {
+        seen.pop_front();
+    }
+    seen.push_back(id);
+    true
+}
+
 /// Tray tooltip for the number of waiting requests.
 pub fn tooltip(waiting: usize) -> String {
     match waiting {
@@ -53,8 +78,28 @@ fn window_in_front(app: &AppHandle) -> bool {
         .is_some_and(|window| window.is_focused().unwrap_or(false))
 }
 
-fn handle(app: &AppHandle, event: &Value, announced: &mut HashSet<i64>) {
+fn handle(
+    app: &AppHandle,
+    event: &Value,
+    announced: &mut HashSet<i64>,
+    approvals: &mut std::collections::VecDeque<i64>,
+) {
     let _ = app.emit("driftguard-event", event.clone());
+    if event["event"] == "auto_approved" {
+        let front = window_in_front(app);
+        for item in event["items"].as_array().into_iter().flatten().take(5) {
+            let Some(id) = item["id"].as_i64() else {
+                continue;
+            };
+            if !first_time(approvals, id) || front {
+                continue;
+            }
+            if let Some((title, body)) = approval_notification_text(item) {
+                let _ = app.notification().builder().title(title).body(body).show();
+            }
+        }
+        return;
+    }
     if event["event"] != "asks" {
         return;
     }
@@ -76,6 +121,7 @@ pub fn start(app: AppHandle, engine: PathBuf, db: PathBuf) {
     tauri::async_runtime::spawn(async move {
         let mut delay = Duration::from_secs(1);
         let mut announced = HashSet::new();
+        let mut approvals = std::collections::VecDeque::new();
         loop {
             let started = Instant::now();
             let mut command = Command::new(&engine);
@@ -100,7 +146,7 @@ pub fn start(app: AppHandle, engine: PathBuf, db: PathBuf) {
                         }
                         if let Ok(event) = serde_json::from_str::<Value>(&line) {
                             if event.get("event").is_some() {
-                                handle(&app, &event, &mut announced);
+                                handle(&app, &event, &mut announced, &mut approvals);
                             }
                         }
                     }
@@ -139,6 +185,22 @@ mod tests {
         assert!(notification_text(&json!({"id":2})).is_none());
         let sparse = notification_text(&json!({"tool_name":"t"})).unwrap();
         assert!(sparse.0.starts_with("an AI app wants to run t"));
+    }
+
+    #[test]
+    fn automatic_approvals_are_described_and_shown_once() {
+        let item = json!({"id":4,"tool_name":"read_file","server_id":"files","reason":"Only the wording changed."});
+        let (title, body) = approval_notification_text(&item).unwrap();
+        assert_eq!(title, "read_file changed and stayed approved");
+        assert!(body.starts_with("files: Only the wording changed."));
+        assert!(approval_notification_text(&json!({"id":1})).is_none());
+        let mut seen = std::collections::VecDeque::new();
+        assert!(first_time(&mut seen, 4));
+        assert!(!first_time(&mut seen, 4));
+        for id in 0..300 {
+            first_time(&mut seen, 1000 + id);
+        }
+        assert_eq!(seen.len(), 200);
     }
 
     #[test]

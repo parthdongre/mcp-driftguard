@@ -160,12 +160,14 @@ export function ApprovalSettings() {
         <select value={mode ?? ''} disabled={!mode || busy}
           onChange={event => void save(event.target.value as ApprovalMode)}>
           {!mode ? <option value="">Loading…</option> : null}
+          <option value="same_capabilities">Approve changes that keep the same capabilities (default)</option>
           <option value="read_only">Approve declared read-only tools</option>
           <option value="all_eligible">Approve all eligible tools</option>
           <option value="all_first_seen">Approve all compatible first-seen tools</option>
           <option value="manual">Require manual approval</option>
         </select>
       </label>
+      {mode === 'same_capabilities' ? <p>New tools wait for you. When a tool you approved changes only its wording, it stays approved. Anything that adds a capability waits for you. A reworded description that hides instructions without obvious trigger words could be approved.</p> : null}
       <p>Approve all eligible tools covers existing and new definitions on managed routes, including tools that can make changes.</p>
       <p>Blocks, denials, and quarantines take precedence.</p>
       {message ? <p role="status">{message}</p> : null}

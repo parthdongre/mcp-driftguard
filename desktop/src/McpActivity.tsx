@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { request } from './bridge';
 import { fallbackInterval } from './engine-events';
+import { activityTitle } from './change-summary';
 import type { BridgeRequest, McpActivityEvent } from './types';
 
 const PAGE_SIZE = 100;
@@ -139,7 +140,7 @@ function McpActivityLog({ engineConnected, engineVersion, sources, includeChecks
     {visible.length > 0 ? <div className="mcp-activity-scroll" tabIndex={0} role="region" aria-label="Recent MCP activity">
       <ol className="mcp-activity-list" role="list">
         {visible.map(event => {
-          const title = labels[event.event] ?? event.event.replaceAll('_', ' ');
+          const title = activityTitle(event.event, event.detail, labels[event.event] ?? event.event.replaceAll('_', ' '));
           const source = event.event === 'mcp_added' && typeof event.detail.name === 'string'
             ? event.detail.name : sources.get(event.server_id) ?? event.server_id;
           const detail = describe(event);

@@ -623,7 +623,7 @@ impl ReviewStore {
                      WHERE id<?1 AND (?2 OR kind<>'catalog_observed')
                      AND CASE ?3
                         WHEN 'new' THEN kind='mcp_added'
-                        WHEN 'changes' THEN kind IN ('definition_changed','tool_removed')
+                        WHEN 'changes' THEN kind IN ('definition_changed','tool_removed','change_class','tool_auto_approved')
                         WHEN 'attention' THEN kind IN ('catalog_check_failed','gateway_call_blocked','call_failed',
                             'tool_denied','tool_quarantined','tool_blocked','server_stopped')
                         ELSE 1 END

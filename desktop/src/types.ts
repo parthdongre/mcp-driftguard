@@ -55,7 +55,17 @@ export interface Review extends ToolRecord {
   quarantine_active?: boolean;
   model_decision?: { id: string; action: string; score: number; method?: string; reasons?: string[] };
   capability_delta?: Record<string, unknown> | null; temporal?: TemporalEvidence | null;
+  change_summary?: ChangeSummary | null;
+  versions_since_approval?: VersionSinceApproval[];
 }
+export type ReviewChangeClass = 'unchanged' | 'wording_only' | 'new_capability' | 'suspicious';
+export interface ChangeItem { kind: string; subject: string; text: string }
+export interface ChangeSummary {
+  class: ReviewChangeClass; label: string; research_label: string; reason: string;
+  added: ChangeItem[]; removed: ChangeItem[]; changed: ChangeItem[]; wording_change: number;
+  approved_at?: string; approved_sha256?: string;
+}
+export interface VersionSinceApproval { revision: number; sha256: string; class: ReviewChangeClass; reason: string; observed_at: string }
 export interface HistoryVersion extends ToolRecord {
   raw_tool?: ToolDefinition; step_risk?: number; baseline_risk?: number; cusum_score?: number;
 }
@@ -160,4 +170,4 @@ export interface McpActivityEvent extends Omit<AuditEvent, 'tool_name'> {
   detail: Record<string, unknown>;
 }
 
-export type ApprovalMode = 'manual' | 'read_only' | 'all_first_seen' | 'all_eligible';
+export type ApprovalMode = 'manual' | 'same_capabilities' | 'read_only' | 'all_first_seen' | 'all_eligible';

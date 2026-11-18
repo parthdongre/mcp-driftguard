@@ -292,3 +292,13 @@ code, pre, .mono, .graph-current-call span:last-child { font-family: var(--code-
 .protection-settings .rule-form { max-width: 560px; }
 .protection-settings .rule-form .mcp-setting-toggle { display: grid; gap: 4px; }
 .protection-settings .rule-form .button { justify-self: start; }
+
+.since-approved { border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; margin: 0 0 14px; background: var(--surface); display: grid; gap: 8px; }
+.since-approved-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.since-approved-heading h3 { font-size: 14px; margin: 0; }
+.since-approved-headline { margin: 0; font-weight: 600; }
+.since-approved p { margin: 0; }
+.since-approved-list { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 12px; }
+.since-approved-list li.added::marker { content: '+  '; color: var(--amber); }
+.since-approved-list li.removed::marker { content: '−  '; color: var(--muted); }
+.since-approved-list li.changed::marker { content: '~  '; color: var(--muted); }
