@@ -42,6 +42,8 @@ pub struct Profile {
     environment: BTreeMap<String, String>,
     secrets: Vec<String>,
     pub timeout: Duration,
+    /// Longest wait for one tool call. Catalog checks use `timeout`.
+    pub call_timeout: Duration,
     pub version: String,
     max_line: u64,
     catalog_limits: (usize, usize, usize),
@@ -82,6 +84,7 @@ impl Profile {
                     | "cwd"
                     | "pass_env"
                     | "timeout_seconds"
+                    | "call_timeout_seconds"
                     | "protocol_version"
                     | "transport"
                     | "max_message_bytes"
@@ -182,6 +185,18 @@ impl Profile {
             })
             .transpose()?
             .unwrap_or(15.0);
+        let call_timeout = config
+            .get("call_timeout_seconds")
+            .map(|value| {
+                value
+                    .as_f64()
+                    .filter(|seconds| (0.05..=1800.0).contains(seconds))
+                    .ok_or(ReviewError(
+                        "Choose a call timeout from 0.05 to 1800 seconds.",
+                    ))
+            })
+            .transpose()?
+            .unwrap_or_else(|| timeout.max(120.0));
         let mut environment = BASE_ENV
             .iter()
             .copied()
@@ -209,6 +224,7 @@ impl Profile {
             environment,
             secrets,
             timeout: Duration::from_secs_f64(timeout),
+            call_timeout: Duration::from_secs_f64(call_timeout),
             version: version.to_owned(),
             max_line,
             catalog_limits: (
@@ -381,7 +397,7 @@ pub struct Peer {
     profile: Profile,
     identity: String,
     child: Child,
-    stdin: ChildStdin,
+    stdin: Arc<tokio::sync::Mutex<ChildStdin>>,
     messages: mpsc::Receiver<PeerMessage>,
     changed: Arc<Notify>,
     reader: tokio::task::JoinHandle<()>,
@@ -421,10 +437,12 @@ impl Peer {
             .stdout
             .take()
             .ok_or(ReviewError("Missing server output pipe."))?;
+        let stdin = Arc::new(tokio::sync::Mutex::new(stdin));
         let changed = Arc::new(Notify::new());
         let (sender, messages) = mpsc::channel(32);
         let reader = tokio::spawn(read_peer(
             stdout,
+            stdin.clone(),
             sender,
             changed.clone(),
             profile.max_line,
@@ -485,8 +503,9 @@ impl Peer {
             return Err(ReviewError("MCP request exceeds its byte limit.").into());
         }
         encoded.push(b'\n');
-        self.stdin.write_all(&encoded).await?;
-        self.stdin.flush().await?;
+        let mut stdin = self.stdin.lock().await;
+        stdin.write_all(&encoded).await?;
+        stdin.flush().await?;
         Ok(())
     }
 
@@ -502,10 +521,28 @@ impl Peer {
     }
 
     pub async fn request(&mut self, method: &str, params: Value) -> Result<Value> {
-        let timeout = self.timeout();
-        tokio::time::timeout(timeout, self.exchange(method, params))
-            .await
-            .map_err(|_| ReviewError("MCP request timed out."))?
+        let call = method == "tools/call";
+        let timeout = if call {
+            self.profile.call_timeout
+        } else {
+            self.timeout()
+        };
+        match tokio::time::timeout(timeout, self.exchange(method, params)).await {
+            Ok(result) => result,
+            Err(_) => {
+                if call && !self.codex_catalog {
+                    self.cancel(self.sequence).await;
+                }
+                Err(ReviewError("MCP request timed out.").into())
+            }
+        }
+    }
+
+    /// Tells the server to stop work on a request this gateway has abandoned.
+    async fn cancel(&mut self, id: u64) {
+        let message = json!({"jsonrpc":"2.0","method":"notifications/cancelled",
+            "params":{"requestId":id,"reason":"DriftGuard stopped waiting for the tool."}});
+        let _ = tokio::time::timeout(Duration::from_secs(2), self.send(&message)).await;
     }
 
     async fn exchange(&mut self, method: &str, params: Value) -> Result<Value> {
@@ -516,12 +553,20 @@ impl Peer {
             message["jsonrpc"] = json!("2.0");
         }
         self.send(&message).await?;
-        let message = self
-            .messages
-            .recv()
-            .await
-            .ok_or(ReviewError("MCP server disconnected."))?
-            .map_err(ReviewError)?;
+        let message = loop {
+            let message = self
+                .messages
+                .recv()
+                .await
+                .ok_or(ReviewError("MCP server disconnected."))?
+                .map_err(ReviewError)?;
+            // A late reply to a request that already timed out is not an error.
+            let stale = message.get("method").is_none()
+                && message["id"].as_u64().is_some_and(|reply| reply < id);
+            if !stale {
+                break message;
+            }
+        };
         if message["id"].as_u64() != Some(id)
             || message.get("method").is_some()
             || message.get("error").is_some()
@@ -550,8 +595,31 @@ impl Drop for Peer {
     }
 }
 
+/// Answers a request the server sent to this client. `ping` succeeds. Every
+/// other server request (sampling, roots, elicitation) is declined, because
+/// the gateway offers none of those capabilities.
+async fn answer_server_request(stdin: &tokio::sync::Mutex<ChildStdin>, message: &Value) {
+    let reply = if message["method"] == "ping" {
+        json!({"jsonrpc":"2.0","id":message["id"],"result":{}})
+    } else {
+        json!({"jsonrpc":"2.0","id":message["id"],
+            "error":{"code":-32601,"message":"The DriftGuard gateway does not support this request."}})
+    };
+    let Ok(mut encoded) = serde_json::to_vec(&reply) else {
+        return;
+    };
+    encoded.push(b'\n');
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut stdin = stdin.lock().await;
+        stdin.write_all(&encoded).await?;
+        stdin.flush().await
+    })
+    .await;
+}
+
 async fn read_peer(
     stdout: ChildStdout,
+    stdin: Arc<tokio::sync::Mutex<ChildStdin>>,
     sender: mpsc::Sender<PeerMessage>,
     changed: Arc<Notify>,
     limit: u64,
@@ -579,17 +647,20 @@ async fn read_peer(
             let _ = sender.try_send(Err("MCP response uses invalid framing."));
             break;
         }
-        if message.get("id").is_none() {
-            if codex_catalog && message["method"].is_string() {
-                continue;
-            }
-            match message["method"].as_str() {
-                Some("notifications/tools/list_changed") => {
-                    changed.notify_one();
+        if message["method"].is_string() {
+            if message.get("id").is_some() {
+                // A request from the server. It is never a reply to ours.
+                if !codex_catalog {
+                    answer_server_request(&stdin, &message).await;
                     continue;
                 }
-                Some("notifications/progress" | "notifications/message") => continue,
-                _ => {}
+            } else {
+                // Notifications never reach the request loop. Only a change to
+                // the tool list matters here.
+                if message["method"] == "notifications/tools/list_changed" {
+                    changed.notify_one();
+                }
+                continue;
             }
         }
         if sender.try_send(Ok(message)).is_err() {

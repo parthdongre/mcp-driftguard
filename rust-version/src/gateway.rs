@@ -129,6 +129,14 @@ impl Upstream {
         }
     }
 
+    /// False when the upstream process has exited or the HTTP session failed.
+    pub fn connected(&self) -> bool {
+        match &self.peer {
+            Transport::Stdio(peer) => peer.connected(),
+            Transport::Http(peer) => peer.connected(),
+            Transport::CodexHosted(_) => true,
+        }
+    }
     pub fn verify(&self) -> Result<()> {
         match &self.peer {
             Transport::Stdio(peer) => peer.verify(),
@@ -376,7 +384,63 @@ impl Gateway {
         Ok(())
     }
 
+    /// Replaces a dead upstream connection with a new one. The new connection
+    /// must have the same identity. Approvals bind to identity, so a changed
+    /// server is never reconnected silently.
+    async fn ensure_connected(&mut self) -> Result<()> {
+        if self.upstream.connected() {
+            return Ok(());
+        }
+        let codex_home = if self.registered || self.client.as_deref() == Some("codex") {
+            Some(crate::harness::codex_home()?)
+        } else {
+            None
+        };
+        let mut last = None;
+        for delay_ms in [0u64, 500, 1500] {
+            if delay_ms > 0 {
+                time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+            self.verify_profile()?;
+            let attempt: Result<Upstream> = async {
+                let mut upstream = Upstream::open_with_codex_home(
+                    &self.config,
+                    codex_home.as_deref(),
+                    Some(&self.db),
+                )?;
+                upstream.initialize().await?;
+                if upstream.identity() != self.upstream.identity() {
+                    return Err(
+                        ReviewError("The server identity changed. Reconnect and review.").into(),
+                    );
+                }
+                Ok(upstream)
+            }
+            .await;
+            match attempt {
+                Ok(upstream) => {
+                    self.upstream = upstream;
+                    self.store
+                        .record_event("upstream_reconnected", &self.source)?;
+                    return Ok(());
+                }
+                Err(error) => {
+                    // An identity change is final. Other failures are retried.
+                    if error
+                        .downcast_ref::<ReviewError>()
+                        .is_some_and(|reason| reason.0.contains("identity changed"))
+                    {
+                        return Err(error);
+                    }
+                    last = Some(error);
+                }
+            }
+        }
+        Err(last.unwrap_or_else(|| ReviewError("The upstream server is unavailable.").into()))
+    }
+
     async fn refresh(&mut self, start: bool) -> Result<Vec<Value>> {
+        self.ensure_connected().await?;
         let result: Result<Vec<Value>> = async {
             let tools = self.upstream.catalog().await?;
             self.upstream.verify()?;

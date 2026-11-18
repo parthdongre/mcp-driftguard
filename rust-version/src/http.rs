@@ -23,6 +23,7 @@ const FAILED: &str = "HTTP exchange failed. Reconnect and review the server.";
 struct Connection {
     endpoint: Url,
     timeout: Duration,
+    call_timeout: Duration,
     limit: usize,
     token: Option<String>,
     oauth: bool,
@@ -106,6 +107,7 @@ impl HttpPeer {
                     | "use_oauth"
                     | "allow_insecure_loopback"
                     | "timeout_seconds"
+                    | "call_timeout_seconds"
                     | "max_message_bytes"
                     | "max_catalog_bytes"
                     | "max_tools"
@@ -191,6 +193,14 @@ impl HttpPeer {
                 .map(Duration::from_secs_f64)
                 .ok_or(ReviewError("Invalid HTTP timeout."))?,
         };
+        let call_timeout = match config.get("call_timeout_seconds") {
+            None => timeout.max(Duration::from_secs(120)),
+            Some(value) => value
+                .as_f64()
+                .filter(|value| (0.05..=1800.0).contains(value))
+                .map(Duration::from_secs_f64)
+                .ok_or(ReviewError("Invalid HTTP call timeout."))?,
+        };
         let limit = limit_field(config, "max_message_bytes", MAX_LINE, 1024, 16 * MAX_LINE)?;
         let catalog_bytes = limit_field(
             config,
@@ -213,6 +223,7 @@ impl HttpPeer {
             connection: Connection {
                 endpoint,
                 timeout,
+                call_timeout,
                 limit,
                 token,
                 oauth: use_oauth,
@@ -245,6 +256,12 @@ impl HttpPeer {
     }
     pub fn take_changed(&mut self) -> bool {
         std::mem::take(&mut self.changed)
+    }
+
+    /// False after a transport failure. The session is not reused; the gateway
+    /// opens a new connection instead.
+    pub fn connected(&self) -> bool {
+        !self.closed
     }
 
     pub fn verify(&self) -> Result<()> {
@@ -368,6 +385,11 @@ impl HttpPeer {
         if body.len() > self.connection.limit {
             return Err(ReviewError("HTTP request exceeds the message size limit.").into());
         }
+        let wait = if method == "tools/call" {
+            self.connection.call_timeout
+        } else {
+            self.timeout()
+        };
         let wire = Exchange {
             connection: self.connection.clone(),
             version: self.version.clone(),
@@ -376,7 +398,7 @@ impl HttpPeer {
             id,
             body,
             headers,
-            deadline: Instant::now() + self.timeout(),
+            deadline: Instant::now() + wait,
         };
         // An abandoned future cannot reuse a potentially in-flight session.
         self.closed = true;
@@ -401,7 +423,7 @@ impl HttpPeer {
                     }));
                 }
             })?;
-        let response = tokio::time::timeout(self.timeout(), receiver)
+        let response = tokio::time::timeout(wait, receiver)
             .await
             .map_err(|_| ReviewError("HTTP request timed out. Reconnect and review the server."))?
             .map_err(|_| ReviewError(FAILED))??;

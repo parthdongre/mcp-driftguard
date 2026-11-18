@@ -11,12 +11,15 @@ fn main() {
         serve_codex_catalog();
     } else if std::env::args().nth(1).as_deref() == Some("--fixture") {
         serve_fixture();
+    } else if std::env::args().nth(1).as_deref() == Some("--chatty") {
+        serve_chatty();
     } else {
         collects_and_persists_a_paginated_catalog();
         gateway_requires_exact_definition_approval();
         shared_block_denies_calls_from_two_running_harness_routes(false);
         shared_block_denies_calls_from_two_running_harness_routes(true);
         sentinel_blocks_sensitive_value_reuse();
+        gateway_survives_a_chatty_server_and_a_late_reply();
         aggregate_blocks_a_secret_sent_to_a_different_server();
         model_decisions_are_enforced_and_owner_overrides_persist(true);
         model_decisions_are_enforced_and_owner_overrides_persist(false);
@@ -237,6 +240,198 @@ fn aggregate_blocks_a_secret_sent_to_a_different_server() {
     assert_eq!(
         std::fs::read_to_string(target.join("fixture-calls")).unwrap(),
         "call\n"
+    );
+    drop(input);
+    assert!(gateway.wait().unwrap().success());
+}
+/// A server that behaves badly in ways real servers do: it pings the client and
+/// sends unrelated notifications before every reply, and it answers a call late
+/// when a `slow` file exists. It records what it received in files.
+fn serve_chatty() {
+    let mut output = std::io::stdout().lock();
+    let mut input = BufReader::new(std::io::stdin().lock());
+    let record = |name: &str| {
+        writeln!(
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(name)
+                .unwrap(),
+            "seen"
+        )
+        .unwrap();
+    };
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if input.read_line(&mut line).unwrap() == 0 {
+            break;
+        }
+        let request: Value = serde_json::from_str(&line).unwrap();
+        if request.get("method").is_none() {
+            if request["id"] == "ping-1" && request["result"].is_object() {
+                record("ping-answered");
+            }
+            continue;
+        }
+        let method = request["method"].as_str().unwrap();
+        if method == "notifications/cancelled" {
+            record("cancelled");
+            continue;
+        }
+        if request.get("id").is_none() {
+            continue;
+        }
+        writeln!(
+            output,
+            "{}",
+            json!({"jsonrpc":"2.0","method":"notifications/custom/unknown","params":{}})
+        )
+        .unwrap();
+        writeln!(
+            output,
+            "{}",
+            json!({"jsonrpc":"2.0","id":"ping-1","method":"ping"})
+        )
+        .unwrap();
+        output.flush().unwrap();
+        let result = match method {
+            "initialize" => json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}),
+            "tools/list" => json!({"tools":[{"name":"read_note","description":"Read a note.",
+                "inputSchema":{"type":"object"}}]}),
+            "tools/call" => {
+                if std::path::Path::new("crash").exists() {
+                    std::process::exit(1);
+                }
+                if std::path::Path::new("slow").exists() {
+                    std::thread::sleep(std::time::Duration::from_millis(2500));
+                }
+                json!({"content":[{"type":"text","text":"note"}]})
+            }
+            _ => panic!("Unexpected tool operation"),
+        };
+        writeln!(
+            output,
+            "{}",
+            json!({"jsonrpc":"2.0","id":request["id"],"result":result})
+        )
+        .unwrap();
+        output.flush().unwrap();
+    }
+}
+fn gateway_survives_a_chatty_server_and_a_late_reply() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("server.json");
+    let db = root.path().join("review.sqlite");
+    let binary = env!("CARGO_BIN_EXE_driftguard-rust");
+    std::fs::write(
+        &profile,
+        json!({"server_id":"chatty","cwd":root.path(),"timeout_seconds":10,
+        "call_timeout_seconds":0.7,
+        "argv":[std::env::current_exe().unwrap(),"--chatty"]})
+        .to_string(),
+    )
+    .unwrap();
+    let bridge = |request: Value| {
+        let mut child = Command::new(binary)
+            .arg("--db")
+            .arg(&db)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        write!(child.stdin.take().unwrap(), "{request}").unwrap();
+        let result: Value =
+            serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
+        assert_eq!(result["ok"], true, "{result}");
+        result["data"].clone()
+    };
+    let mut gateway = Command::new(binary)
+        .arg("--db")
+        .arg(&db)
+        .arg("serve")
+        .arg(&profile)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = gateway.stdin.take().unwrap();
+    let mut output = BufReader::new(gateway.stdout.take().unwrap());
+    let mut id = 0;
+    let mut exchange = |method: &str, params: Value| {
+        let mut message = json!({"jsonrpc":"2.0","method":method,"params":params});
+        if method == "notifications/initialized" {
+            writeln!(input, "{message}").unwrap();
+            return Value::Null;
+        }
+        id += 1;
+        message["id"] = json!(id);
+        writeln!(input, "{message}").unwrap();
+        loop {
+            let mut line = String::new();
+            assert_ne!(
+                output.read_line(&mut line).unwrap(),
+                0,
+                "the gateway exited"
+            );
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            if reply["id"] == id {
+                return reply;
+            }
+        }
+    };
+    let call = |exchange: &mut dyn FnMut(&str, Value) -> Value| {
+        exchange("tools/call", json!({"name":"read_note","arguments":{}}))
+    };
+    assert!(exchange("initialize", json!({"protocolVersion":"2025-11-25"}))["result"].is_object());
+    exchange("notifications/initialized", json!({}));
+    let source = "gateway:direct:chatty";
+    let review = bridge(json!({"action":"review","server_id":source,"tool_name":"read_note"}));
+    bridge(
+        json!({"action":"approve","server_id":source,"tool_name":"read_note",
+        "expected_sha256":review["sha256"],"expected_revision":review["revision"]}),
+    );
+
+    // Pings and unknown notifications arrive before every reply.
+    let first = call(&mut exchange);
+    assert_eq!(first["result"]["content"][0]["text"], "note", "{first}");
+
+    // The server answers 2.5 s late. The gateway stops waiting after 0.7 s.
+    std::fs::write(root.path().join("slow"), "").unwrap();
+    let slow = call(&mut exchange);
+    assert_eq!(
+        slow["error"]["data"]["reason"], "upstream_or_output_failure",
+        "{slow}"
+    );
+    std::fs::remove_file(root.path().join("slow")).unwrap();
+
+    // The next call must work even though the late reply is still in flight.
+    let after = call(&mut exchange);
+    assert_eq!(after["result"]["content"][0]["text"], "note", "{after}");
+    // The server process dies in the middle of a call.
+    std::fs::write(root.path().join("crash"), "").unwrap();
+    let crashed = call(&mut exchange);
+    assert_eq!(
+        crashed["error"]["data"]["reason"], "upstream_or_output_failure",
+        "{crashed}"
+    );
+    std::fs::remove_file(root.path().join("crash")).unwrap();
+    // The gateway reconnects on the next call instead of exiting.
+    let recovered = call(&mut exchange);
+    assert_eq!(
+        recovered["result"]["content"][0]["text"], "note",
+        "{recovered}"
+    );
+    assert!(bridge(json!({"action":"activity"}))
+        .to_string()
+        .contains("upstream_reconnected"));
+    assert!(
+        root.path().join("ping-answered").exists(),
+        "ping was not answered"
+    );
+    assert!(
+        root.path().join("cancelled").exists(),
+        "no cancel reached the server"
     );
     drop(input);
     assert!(gateway.wait().unwrap().success());

@@ -1560,6 +1560,16 @@ impl ReviewStore {
         })
     }
 
+    /// Records a gateway-level event that has no tool or decision attached.
+    pub fn record_event(&mut self, kind: &str, source: &str) -> Result<()> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        event(&tx, kind, source, None, json!({}))?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Evaluates argument rules for a call. A violation is recorded as a
     /// denied call with the rule that caused it.
     pub fn check_argument_policy(

@@ -3,7 +3,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -106,6 +106,127 @@ fn http_gateway_applies_exact_approval_and_modern_routing() {
     fixture.join().unwrap();
 }
 
+#[test]
+fn http_gateway_recovers_after_the_server_drops_a_call() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let drop_next = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
+    let server = {
+        let (calls, drop_next, stop) = (calls.clone(), drop_next.clone(), stop.clone());
+        thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                let mut socket = match listener.accept() {
+                    Ok((socket, _)) => {
+                        socket.set_nonblocking(false).unwrap();
+                        socket
+                    }
+                    Err(_) => {
+                        thread::sleep(Duration::from_millis(2));
+                        continue;
+                    }
+                };
+                let (message, _) = read_post(&mut socket);
+                let method = message["method"].as_str().unwrap();
+                if method == "tools/call" && drop_next.swap(false, Ordering::SeqCst) {
+                    // Close without a reply, as a crashing or restarting server would.
+                    continue;
+                }
+                let mut result = match method {
+                    "server/discover" => {
+                        json!({"supportedVersions":[MODERN],"capabilities":{"tools":{}}})
+                    }
+                    "tools/list" => json!({"tools":[{"name":"read_record",
+                        "description":"Read a record.","inputSchema":{"type":"object"}}]}),
+                    "tools/call" => {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        json!({"content":[{"type":"text","text":"read sample"}],"isError":false})
+                    }
+                    _ => panic!("Unexpected method {method}"),
+                };
+                result["resultType"] = json!("complete");
+                let body = json!({"jsonrpc":"2.0","id":message["id"],"result":result}).to_string();
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            }
+        })
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("review.sqlite");
+    let profile = directory.path().join("remote.json");
+    std::fs::write(
+        &profile,
+        json!({
+            "server_id":"flaky","transport":"http","url":format!("http://{address}/mcp"),
+            "allow_insecure_loopback":true,"protocol_version":MODERN,"timeout_seconds":5
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut gateway = GatewayChild(
+        Command::new(ENGINE)
+            .arg("--db")
+            .arg(&db)
+            .arg("serve")
+            .arg(&profile)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut replies = BufReader::new(gateway.0.stdout.take().unwrap());
+    let input = gateway.0.stdin.as_mut().unwrap();
+    rpc(
+        input,
+        &mut replies,
+        1,
+        "initialize",
+        json!({"protocolVersion":LEGACY}),
+    );
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    let selector =
+        json!({"action":"review","server_id":"gateway:direct:flaky","tool_name":"read_record"});
+    let review = bridge(&db, &selector);
+    bridge(
+        &db,
+        &json!({"action":"approve","server_id":selector["server_id"],
+        "tool_name":selector["tool_name"],"expected_sha256":review["sha256"],
+        "expected_revision":review["revision"]}),
+    );
+    let target = json!({"name":"read_record","arguments":{}});
+    let first = rpc(input, &mut replies, 2, "tools/call", target.clone());
+    assert_eq!(
+        first["result"]["content"][0]["text"], "read sample",
+        "{first}"
+    );
+
+    drop_next.store(true, Ordering::SeqCst);
+    let dropped = rpc(input, &mut replies, 3, "tools/call", target.clone());
+    assert_eq!(
+        dropped["error"]["data"]["reason"], "upstream_or_output_failure",
+        "{dropped}"
+    );
+
+    let recovered = rpc(input, &mut replies, 4, "tools/call", target);
+    assert_eq!(
+        recovered["result"]["content"][0]["text"], "read sample",
+        "{recovered}"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(bridge(&db, &json!({"action":"activity"}))
+        .to_string()
+        .contains("upstream_reconnected"));
+    drop(gateway.0.stdin.take());
+    assert!(gateway.0.wait().unwrap().success());
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
+}
 struct GatewayChild(Child);
 
 impl Drop for GatewayChild {
