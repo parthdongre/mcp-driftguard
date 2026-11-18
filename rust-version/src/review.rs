@@ -82,6 +82,21 @@ enum ApprovalMode {
 }
 
 impl ApprovalMode {
+    /// Higher means more permissive.
+    fn rank(self) -> u8 {
+        match self {
+            Self::Manual => 0,
+            Self::ReadOnly => 1,
+            Self::AllFirstSeen => 2,
+            Self::AllEligible => 3,
+        }
+    }
+    fn name(self) -> String {
+        serde_json::to_value(self)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .unwrap_or_default()
+    }
     fn allows(self, definition: &Value) -> bool {
         if !crate::gateway::callable(definition) {
             return false;
@@ -438,6 +453,7 @@ impl ReviewStore {
                     ON CONFLICT(id) DO UPDATE SET mode=excluded.mode",
                     [value.as_str()],
                 )?;
+                lapse_auto_approvals(&tx, mode)?;
                 if matches!(mode, ApprovalMode::AllEligible) {
                     approve_pending_gateway_tools(&tx, &value)?;
                 }
@@ -1255,6 +1271,10 @@ impl ReviewStore {
                      ON CONFLICT(server_id,tool_name) DO UPDATE SET definition=excluded.definition WHERE NOT ?4",
                     params![source, name, encoded, adaptive.enabled],
                 )?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO auto_approvals VALUES (?1,?2,?3,?4)",
+                    params![source, name, digest, approval_mode.name()],
+                )?;
                 event(
                     &tx,
                     "tool_auto_approved",
@@ -1634,6 +1654,11 @@ impl ReviewStore {
         if action == "approve" && (quarantined || old_status == "quarantined") {
             return Err(ReviewError("Release quarantine before approval.").into());
         }
+        // An explicit decision replaces any automatic approval for this tool.
+        tx.execute(
+            "DELETE FROM auto_approvals WHERE server_id=?1 AND tool_name=?2",
+            params![source, name],
+        )?;
         if source.starts_with("gateway:") {
             crate::adaptive::record_feedback(&tx, source, name, expected, action, &definition)?;
         }
@@ -1932,6 +1957,61 @@ fn assess_adaptive(
     Ok(Some(assessment.action))
 }
 
+/// Automatic approvals were granted under a specific mode. When the mode becomes
+/// stricter, any such approval the new mode would not have granted returns to
+/// review. Explicit approvals are never touched.
+fn lapse_auto_approvals(db: &Transaction<'_>, mode: ApprovalMode) -> Result<()> {
+    let rows = db
+        .prepare("SELECT server_id,tool_name,sha256,mode FROM auto_approvals")?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (source, name, digest, granted) in rows {
+        let granted: ApprovalMode =
+            serde_json::from_value(json!(granted)).unwrap_or(ApprovalMode::AllEligible);
+        if mode.rank() >= granted.rank() {
+            continue;
+        }
+        let definition: Option<String> = db
+            .query_row(
+                "SELECT definition FROM tools WHERE server_id=?1 AND tool_name=?2 AND sha256=?3",
+                params![source, name, digest],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let still_allowed = match definition {
+            Some(text) => mode.allows(&crate::input::parse(text.as_bytes())?),
+            None => false,
+        };
+        if still_allowed {
+            continue;
+        }
+        db.execute(
+            "UPDATE tools SET status='pending', revision=revision+1
+             WHERE server_id=?1 AND tool_name=?2 AND sha256=?3 AND status='approved'",
+            params![source, name, digest],
+        )?;
+        db.execute(
+            "DELETE FROM auto_approvals WHERE server_id=?1 AND tool_name=?2",
+            params![source, name],
+        )?;
+        event(
+            db,
+            "approval_lapsed",
+            &source,
+            Some(&name),
+            json!({"sha256":digest,"was":granted,"now":mode}),
+        )?;
+    }
+    Ok(())
+}
+
 fn approve_pending_gateway_tools(db: &Transaction<'_>, mode: &Value) -> Result<()> {
     let adaptive = crate::adaptive::Policy::load(db)?;
     let mut query = db.prepare(
@@ -1975,6 +2055,10 @@ fn approve_pending_gateway_tools(db: &Transaction<'_>, mode: &Value) -> Result<(
             params![source, name, definition, adaptive.enabled],
         )?;
         db.execute("UPDATE tools SET status='approved',revision=revision+1 WHERE server_id=?1 AND tool_name=?2", params![source,name])?;
+        db.execute(
+            "INSERT OR REPLACE INTO auto_approvals VALUES (?1,?2,?3,?4)",
+            params![source, name, digest, mode.as_str().unwrap_or_default()],
+        )?;
         event(
             db,
             "tool_auto_approved",
@@ -2107,6 +2191,47 @@ mod tests {
         store.observe_gateway(source, "binding", &[changed.clone()], "one", false, None)?;
         assert!(store.gateway_tools(source, "one")?.is_empty());
         assert_eq!(store.review(source, "read_note")?["status"], "pending");
+        Ok(())
+    }
+
+    #[test]
+    fn tightening_the_mode_lapses_automatic_approvals_but_not_explicit_ones() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = ReviewStore::open(&dir.path().join("review.sqlite"))?;
+        let source = "gateway:codex:notes";
+        let auto = definition("Read a note.");
+        let mut manual = definition("Read a second note.");
+        manual["name"] = json!("read_other");
+        // One tool is approved by the user, the other by the permissive mode.
+        store.observe_gateway(source, "binding", &[manual.clone()], "one", true, None)?;
+        let review = store.review(source, "read_other")?;
+        store.request(
+            &json!({"action":"approve","server_id":source,"tool_name":"read_other",
+            "expected_sha256":review["sha256"],"expected_revision":review["revision"]}),
+        )?;
+        store.request(&json!({"action":"set_approval_mode","mode":"all_eligible"}))?;
+        store.observe_gateway(
+            source,
+            "binding",
+            &[auto.clone(), manual.clone()],
+            "one",
+            false,
+            None,
+        )?;
+        assert_eq!(store.gateway_tools(source, "one")?.len(), 2);
+
+        store.request(&json!({"action":"set_approval_mode","mode":"manual"}))?;
+        let remaining = store.gateway_tools(source, "one")?;
+        assert_eq!(
+            remaining,
+            vec![manual],
+            "only the explicit approval survives"
+        );
+        assert_eq!(store.review(source, "read_note")?["status"], "pending");
+        let events = store.request(
+            &json!({"action":"tool_activity","server_id":source,"tool_name":"read_note"}),
+        )?;
+        assert!(events.to_string().contains("approval_lapsed"));
         Ok(())
     }
 

@@ -103,3 +103,7 @@ CREATE TABLE IF NOT EXISTS standalone_servers(
 );
 
 CREATE TABLE IF NOT EXISTS disconnected_harnesses(client TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS auto_approvals(
+    server_id TEXT NOT NULL, tool_name TEXT NOT NULL, sha256 TEXT NOT NULL, mode TEXT NOT NULL,
+    PRIMARY KEY(server_id, tool_name)
+);
