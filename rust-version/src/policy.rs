@@ -266,35 +266,45 @@ fn path_allowed(leaf: &Leaf<'_>, config: &Value) -> bool {
 }
 
 /// Component-wise prefix test, so `/work` does not admit `/workshop`.
-fn starts_with(path: &[String], prefix: &[String]) -> bool {
+pub(crate) fn starts_with(path: &[String], prefix: &[String]) -> bool {
     path.len() >= prefix.len() && path.iter().zip(prefix).all(|(a, b)| a == b)
 }
 
-/// Lexical normalization into components. `None` for anything that cannot be
-/// verified: relative paths, `~`, URLs, control characters and NUL.
-fn lexical(raw: &str) -> Option<Vec<String>> {
+/// Splits an absolute path into its root and the rest, after turning `\` into
+/// `/`. `None` for anything that cannot be verified: relative paths, `~`,
+/// URLs, control characters, NUL and incomplete UNC roots.
+fn split_root(raw: &str) -> Option<(String, String)> {
     if raw.is_empty() || raw.chars().any(char::is_control) || raw.contains("://") {
         return None;
     }
     let text = raw.replace('\\', "/");
-    let (root, rest) = if let Some(rest) = text.strip_prefix("//") {
+    if let Some(rest) = text.strip_prefix("//") {
         let mut parts = rest.splitn(3, '/');
         let (host, share) = (parts.next()?, parts.next()?);
         if host.is_empty() || share.is_empty() {
             return None;
         }
-        (format!("//{host}/{share}"), parts.next().unwrap_or(""))
+        Some((
+            format!("//{host}/{share}"),
+            parts.next().unwrap_or("").to_owned(),
+        ))
     } else if let Some(rest) = text.strip_prefix('/') {
-        ("/".to_owned(), rest)
+        Some(("/".to_owned(), rest.to_owned()))
     } else if text.len() >= 3
         && text.as_bytes()[0].is_ascii_alphabetic()
         && text.as_bytes()[1] == b':'
         && text.as_bytes()[2] == b'/'
     {
-        (text[..2].to_owned(), &text[3..])
+        Some((text[..2].to_owned(), text[3..].to_owned()))
     } else {
-        return None;
-    };
+        None
+    }
+}
+
+/// Lexical normalization into components, without touching the file system.
+/// `..` removes the previous component and stops at the root.
+pub(crate) fn lexical(raw: &str) -> Option<Vec<String>> {
+    let (root, rest) = split_root(raw)?;
     let mut parts = vec![fold(&root)];
     for part in rest.split('/') {
         match part {
@@ -319,35 +329,45 @@ fn fold(part: &str) -> String {
     part.to_owned()
 }
 
-/// Lexical normalization plus symlink resolution of the longest existing
-/// ancestor, so a link inside an allowed folder cannot lead outside it.
-fn resolve(raw: &str) -> Option<Vec<String>> {
-    let lexical_parts = lexical(raw)?;
-    let mut probe = PathBuf::from(raw.replace('\\', "/"));
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    let resolved = loop {
-        match std::fs::canonicalize(&probe) {
-            Ok(real) => break Some(real),
-            Err(_) => {
-                let name = probe.file_name()?.to_owned();
-                if !probe.pop() {
-                    break None;
-                }
-                tail.push(name);
-            }
+fn root_path(root: &str) -> PathBuf {
+    if cfg!(windows) {
+        if let Some(unc) = root.strip_prefix("//") {
+            return PathBuf::from(format!(r"\\{}\", unc.replace('/', r"\")));
         }
-    };
-    let Some(mut real) = resolved else {
-        return Some(lexical_parts);
-    };
-    for name in tail.into_iter().rev() {
-        if name == ".." {
-            real.pop();
-        } else if name != "." {
-            real.push(name);
+        if root.len() == 2 {
+            return PathBuf::from(format!(r"{root}\"));
         }
     }
-    lexical(&strip_verbatim(&real)).or(Some(lexical_parts))
+    PathBuf::from(root)
+}
+
+/// Resolves the path one component at a time. Existing components are replaced
+/// by their real location, so a symlink inside an allowed folder cannot lead
+/// outside it, and `..` means the real parent of what came before. Components
+/// that do not exist yet are kept as written. A symlink that cannot be
+/// resolved denies the call, because its target could be created later.
+fn resolve(raw: &str) -> Option<Vec<String>> {
+    let (root, rest) = split_root(raw)?;
+    let mut real = root_path(&root);
+    for part in rest.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                real.pop();
+            }
+            other => {
+                real.push(other);
+                if let Ok(meta) = std::fs::symlink_metadata(&real) {
+                    match std::fs::canonicalize(&real) {
+                        Ok(canonical) => real = canonical,
+                        Err(_) if meta.file_type().is_symlink() => return None,
+                        Err(_) => {}
+                    }
+                }
+            }
+        }
+    }
+    lexical(&strip_verbatim(&real))
 }
 
 fn strip_verbatim(path: &Path) -> String {
@@ -449,6 +469,10 @@ mod tests {
         assert!(
             ask(root.join("workshop/file.txt").to_str().unwrap()),
             "shared name prefix"
+        );
+        assert!(
+            !ask(inside.join("missing/../notes2.txt").to_str().unwrap()),
+            "a dot-dot that stays inside is allowed even when the folder does not exist"
         );
         assert!(ask("notes.txt"), "relative path cannot be verified");
         assert!(ask("~/notes.txt"));

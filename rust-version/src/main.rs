@@ -8,6 +8,8 @@ mod contracts;
 mod credentials;
 mod decision_model;
 mod discovery;
+#[cfg(test)]
+mod fuzz_tests;
 mod gateway;
 mod gateway_only;
 mod harness;
