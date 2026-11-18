@@ -150,5 +150,29 @@ with tempfile.TemporaryDirectory(prefix="driftguard-managed-test-") as directory
             }
             assert manage("remove-route", server=server) == {"server_id": server, "removed": True}
             assert manage("routes") == []
+    # Full removal restores the earlier policy first, then deletes the service.
+    # The upgrade test above left a stand-in file as the engine. Policy generation needs the real one.
+    installed_engine.write_bytes((ROOT / "target/debug/driftguard-rust").read_bytes())
+    installed_engine.chmod(0o755)
+    with patch.object(installer, "endpoint_catalog", return_value=1):
+        installer.enable(paths, state)
+    activated = requirements.read_bytes()
+    assert activated != former_requirements
+    requirements.write_bytes(activated + b"# changed after activation\n")
+    try:
+        installer.remove_installation(paths)
+    except ValueError as error:
+        assert "changed since activation" in str(error)
+    else:
+        raise AssertionError("Removed the service while Codex policy still required it")
+    assert paths.install.exists() and (paths.daemons / f"{installer.LABEL}.plist").exists()
+    requirements.write_bytes(activated)
+    with patch.object(installer, "launchctl") as removal_launch:
+        installer.remove_installation(paths)
+    assert requirements.read_bytes() == former_requirements
+    assert defaults.read_bytes() == former_defaults
+    assert not paths.install.exists()
+    assert not (paths.daemons / f"{installer.LABEL}.plist").exists()
+    removal_launch.assert_called_once_with("bootout", "system", str(paths.daemons / f"{installer.LABEL}.plist"), check=False)
 
-print("Verified staging, allowlist, policy rollback, engine upgrade and rollback, and managed route operations.")
+print("Verified staging, allowlist, policy rollback, engine upgrade and rollback, managed route operations, and full removal.")

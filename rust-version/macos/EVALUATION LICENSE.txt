@@ -1,0 +1,31 @@
+MCP DRIFTGUARD EVALUATION LICENSE
+Copyright (c) 2026 Parth Dongre. All rights reserved.
+
+This is a plain-language evaluation permission from the copyright holder. It is not
+legal advice, and it works together with the MCP DRIFTGUARD PROPRIETARY RESEARCH
+LICENSE v1.0 that governs this software.
+
+1. Permission. Parth Dongre gives the person he sent this disk image to ("you")
+   written permission to install and run this build of MCP DriftGuard on computers
+   you own, to try it, until the evaluation end date shown in the installer and in
+   the file "Evaluation ends.txt" on this disk image.
+
+2. What you may not do. Do not copy, share, publish or resell this software, take it
+   apart, or use it for anything other than evaluating it. Do not put it on a
+   computer that belongs to someone else.
+
+3. Your own data. DriftGuard runs on your Mac. It does not send your tool calls,
+   arguments or results anywhere. It records tool names, version hashes and decisions
+   in a local database.
+
+4. No promises. This is a research preview. It comes with no warranty. It can stop
+   an AI app from using tools you rely on, which is its purpose. It has not had an
+   independent security review and does not catch every harmful tool.
+
+5. Ending. This permission ends on the evaluation end date or when you receive a
+   newer build, whichever comes first. After that date the installer will not set up
+   a new copy. An existing install keeps working, because switching off protection
+   without telling you would be worse. Remove it with "Uninstall DriftGuard.command".
+
+6. A limit of this license. The end date is checked by the installer on your Mac.
+   It is an honest agreement, not copy protection.

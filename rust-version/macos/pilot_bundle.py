@@ -2,6 +2,7 @@
 """Bootstrap a private, self-contained DriftGuard preview on macOS."""
 
 import argparse
+import datetime
 import hmac
 import json
 import os
@@ -69,6 +70,79 @@ def service_account():
         director("-delete", account, check=False)
         director("-delete", group, check=False)
         raise
+
+
+def remove_service_account():
+    """Delete the _driftguard account and group, but only if they are the ones setup created."""
+    try:
+        existing = pwd.getpwnam(SERVICE_USER)
+    except KeyError:
+        return False
+    if existing.pw_uid == 0 or existing.pw_uid >= 500 or existing.pw_shell != "/usr/bin/false" \
+            or existing.pw_dir != str(INSTALL / "data"):
+        raise ValueError("The _driftguard account was not created by DriftGuard setup, so it was left in place.")
+    director("-delete", f"/Users/{SERVICE_USER}")
+    director("-delete", f"/Groups/{SERVICE_USER}", check=False)
+    return True
+
+
+def ca_fingerprint():
+    """SHA-1 of the local gateway CA, read before the install folder is deleted."""
+    ca = INSTALL / "ca.pem"
+    if not ca.is_file():
+        return None
+    out = run(OPENSSL, "x509", "-in", ca, "-noout", "-fingerprint", "-sha1",
+              capture_output=True, text=True, timeout=15).stdout
+    return out.split("=", 1)[1].strip().replace(":", "") if "=" in out else None
+
+
+def uninstall_service():
+    """Runs as administrator. Restores the earlier Codex policy, then removes the service."""
+    paths = managed.Paths()
+    if not paths.install.exists():
+        print("No managed gateway is installed.")
+    else:
+        with managed.installation_lock(paths):
+            managed.remove_installation(paths)
+    if remove_service_account():
+        print("Removed the _driftguard service account.")
+
+
+def user_uninstall():
+    run(CALLER, "-v")
+    fingerprint = ca_fingerprint()
+    # Administrator removal runs first. If it refuses (for example because the Codex policy
+    # was edited after setup), nothing below runs and Codex keeps working.
+    run(CALLER, "--", sys.executable, "_uninstall")
+    account = pwd.getpwuid(os.getuid()).pw_name
+    keychain = Path.home() / "Library" / "Keychains" / "login.keychain-db"
+    run(SECURITY, "delete-generic-password", "-a", account, "-s", managed.LABEL, str(keychain),
+        check=False, capture_output=True, timeout=60)
+    if fingerprint:
+        # -t also removes the trust setting that setup added for this certificate.
+        run(SECURITY, "delete-certificate", "-Z", fingerprint, "-t", str(keychain),
+            check=False, capture_output=True, timeout=60)
+    print("Removed the DriftGuard service, its Keychain credential and its local certificate.")
+    print("Restart Codex. To finish, quit the app and move MCP DriftGuard Rust.app to the Trash.")
+
+
+def evaluation_ends():
+    """End date of this build's evaluation license, or None for builds without one."""
+    license_file = Path(sys.executable).resolve().parent / "license.json"
+    if not license_file.is_file():
+        return None
+    return datetime.date.fromisoformat(json.loads(license_file.read_text())["expires"])
+
+
+def check_evaluation(today=None):
+    ends = evaluation_ends()
+    if ends is None:
+        return
+    today = today or datetime.date.today()
+    if today > ends:
+        raise ValueError(f"This evaluation build expired on {ends.isoformat()}. Ask the sender for a new one. "
+                         "Existing installs keep working; use Uninstall DriftGuard.command to remove them.")
+    print(f"Evaluation license: valid until {ends.isoformat()} ({(ends - today).days} days left).", flush=True)
 
 
 def generate_assets(directory):
@@ -145,6 +219,9 @@ def bootstrap(engine, manager, port):
             ))
         managed.service_request(paths, state, "save_gateway_server", server_id=SAMPLE, transport="stdio",
                                 argv=[str(ENGINE), "sample-server"], cwd=str(INSTALL / "data"), pass_env=[])
+        # Approvals are manual by default. The installer approves only the sample tool it created,
+        # because its self-test needs one callable tool. Every other tool waits for the user.
+        managed.decide_tool(paths, state, "approve", SAMPLE, "read_sample")
         count = managed.endpoint_catalog(paths, state["url"])
         print(f"Managed gateway started. {count} tool ready.", flush=True)
 
@@ -276,6 +353,7 @@ def check_codex(binary, url, managed_policy, *, regular_profile=False):
 
 
 def user_install(options):
+    check_evaluation()
     run(CALLER, "-v")
     status = None
     if MANAGER.is_file():
@@ -340,6 +418,14 @@ def main():
         if os.geteuid() != 0 or len(sys.argv) != 2:
             raise ValueError("Administrator access is required to enroll a client.")
         print((INSTALL / "token").read_text().strip())
+    elif action == "_uninstall":
+        if os.geteuid() != 0 or len(sys.argv) != 2:
+            raise ValueError("Administrator access is required to remove the service.")
+        uninstall_service()
+    elif action == "uninstall":
+        if os.geteuid() == 0 or len(sys.argv) != 2:
+            raise ValueError("Open Uninstall DriftGuard.command from your normal macOS account.")
+        user_uninstall()
     elif action == "install":
         if os.geteuid() == 0:
             raise ValueError("Open Install DriftGuard.command from your normal macOS account.")

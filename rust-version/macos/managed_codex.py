@@ -9,6 +9,7 @@ import os
 import plistlib
 import pwd
 import re
+import shutil
 import ssl
 import stat
 import subprocess
@@ -147,6 +148,25 @@ def stage(paths, options):
         daemon.unlink(missing_ok=True)
         raise
     return state
+
+
+def remove_installation(paths):
+    """Undo `stage` and `enable`: restore the earlier Codex policy, stop and delete the
+    service, and delete its files. If the policy was edited after activation this raises
+    before anything is changed, because deleting the service would leave Codex without
+    the gateway its policy requires."""
+    root = paths.install
+    backup_file = root / "policy-backup.json"
+    if backup_file.exists():
+        restore(paths, json.loads(backup_file.read_text()))
+    daemon = paths.daemons / f"{LABEL}.plist"
+    launchctl("bootout", "system", str(daemon), check=False)
+    daemon.unlink(missing_ok=True)
+    if root.exists() or root.is_symlink():
+        metadata = root.lstat()
+        if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != paths.owner or metadata.st_mode & 0o022:
+            raise ValueError(f"Expected a protected directory at {root}; it was left in place.")
+        shutil.rmtree(root)
 
 
 def upgrade_engine(paths, state, source):
@@ -316,6 +336,38 @@ def service_request(paths, state, action, **fields):
     return reply["data"]
 
 
+def decide_tool(paths, state, command, server, tool):
+    """Approve, block or unblock one tool of one managed route. Approval binds to the exact
+    definition shown, so a tool that changes between looking and approving is refused."""
+    def request(action, **fields):
+        return service_request(paths, state, action, **fields)
+    source = f"gateway:direct:{server}"
+    if command == "block":
+        request("block_tool_all", server_id=source, tool_name=tool)
+        return {"server_id": server, "tool": tool, "blocked": True}
+    if command == "unblock":
+        request("unblock_tool_all", server_id=source, tool_name=tool)
+        return {"server_id": server, "tool": tool, "blocked": False,
+                "note": "The tool is not trusted again until you approve its current version."}
+    request("check_gateway_server", server_id=server)
+    review = request("review", server_id=source, tool_name=tool)
+    if review["status"] == "quarantined":
+        raise ValueError("This version is quarantined and cannot be approved. Review it before changing anything.")
+    request("approve", server_id=source, tool_name=tool,
+            expected_sha256=review["sha256"], expected_revision=review["revision"])
+    return {"server_id": server, "tool": tool, "approved": True, "sha256": review["sha256"],
+            "description": review.get("description")}
+
+
+def list_tools(paths, state, server=None):
+    rows = service_request(paths, state, "list_tools")
+    prefix = "gateway:direct:"
+    return [{"server_id": row["server_id"][len(prefix):], "tool": row["tool_name"], "status": row["status"],
+             "blocked": bool(row.get("blocked"))}
+            for row in rows if row["server_id"].startswith(prefix)
+            and (server is None or row["server_id"] == prefix + server)]
+
+
 def sign_in(paths, state, options):
     command = service_command(paths, state, "oauth-login", options.server)
     for flag, value in (("--client-id", options.client_id), ("--scope", options.scope),
@@ -394,6 +446,14 @@ def main():
     upgrade.add_argument("--engine", type=Path, required=True)
     commands.add_parser("enable", help="Apply the system Codex policy after the service preflight")
     commands.add_parser("disable", help="Restore the saved Codex policy and configuration")
+    commands.add_parser("tools", help="List tools on managed routes with their status").add_argument("server", nargs="?")
+    for verb, text in (("approve", "Approve the current version of one tool"),
+                       ("block", "Block one tool for every Codex session"),
+                       ("unblock", "Lift a block (the tool then needs approval again)")):
+        decision = commands.add_parser(verb, help=text)
+        decision.add_argument("server")
+        decision.add_argument("tool")
+    commands.add_parser("remove", help="Restore the Codex policy, then delete the service and its files")
     commands.add_parser("status", help="Report service and policy files")
     commands.add_parser("routes", help="List routes registered with the managed gateway")
     commands.add_parser("quarantine-status", help="Show automatic quarantine and calibration status")
@@ -434,6 +494,13 @@ def main():
                 "service": state, "loaded": active, "policy_backup_saved": installed,
                 "effective_client_policy_verified": False,
             }))
+        elif options.command == "tools" and state is not None:
+            print(json.dumps(list_tools(paths, state, options.server)))
+        elif options.command in ("approve", "block", "unblock") and state is not None:
+            print(json.dumps(decide_tool(paths, state, options.command, options.server, options.tool)))
+        elif options.command == "remove":
+            remove_installation(paths)
+            print("DriftGuard's service, policy changes and files were removed.")
         elif options.command == "disable":
             if backup_file.exists():
                 restore(paths, json.loads(backup_file.read_text()))
