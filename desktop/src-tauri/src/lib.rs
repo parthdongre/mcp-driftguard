@@ -1,3 +1,4 @@
+mod events;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
@@ -74,6 +75,16 @@ const ACTIONS: &[&str] = &[
     "live_disconnect",
     "live_run_codex",
     "live_cancel_codex",
+    "argument_rules",
+    "set_argument_rule",
+    "remove_argument_rule",
+    "verify_audit",
+    "output_mode",
+    "set_output_mode",
+    "ask_settings",
+    "set_ask_settings",
+    "pending_asks",
+    "answer_ask",
 ];
 
 #[derive(Clone)]
@@ -131,6 +142,13 @@ fn validate_request(request: &Value) -> Result<Vec<u8>, String> {
         | "runtime_info"
         | "host_catalog_list" => &["action"],
         "dismiss_definition_alerts" => &["action", "through_id"],
+        "argument_rules" | "output_mode" | "ask_settings" | "pending_asks" => &["action"],
+        "set_argument_rule" => &["action", "server_id", "tool_name", "arg", "kind", "config"],
+        "remove_argument_rule" => &["action", "id"],
+        "verify_audit" => &["action", "expected_head", "expected_count"],
+        "set_output_mode" => &["action", "mode"],
+        "set_ask_settings" => &["action", "mode", "timeout_seconds"],
+        "answer_ask" => &["action", "id", "decision", "scope"],
         "save_gateway_server" => &[
             "action",
             "server_id",
@@ -426,6 +444,32 @@ async fn driftguard_request(
         .inspect_err(|error| eprintln!("DriftGuard local engine: {error}"))
 }
 
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::TrayIconBuilder;
+    let open = MenuItem::with_id(app, "open", "Open DriftGuard", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let mut tray = TrayIconBuilder::with_id("main")
+        .menu(&menu)
+        .tooltip(events::tooltip(0))
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.show();
+                    let _ = window.unminimize();
+                    let _ = window.set_focus();
+                }
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
@@ -464,20 +508,26 @@ pub fn run() {
                 std::env::var_os("DRIFTGUARD_PYTHON").map(PathBuf::from),
                 cfg!(debug_assertions),
             );
+            let db = directory.join(if rust.is_some() {
+                "guard-rust.sqlite3"
+            } else {
+                "guard.sqlite3"
+            });
+            if let Some(engine) = rust.clone() {
+                events::start(app.handle().clone(), engine, db.clone());
+            }
             app.manage(BridgeRuntime {
                 python,
                 frozen,
-                db: directory.join(if rust.is_some() {
-                    "guard-rust.sqlite3"
-                } else {
-                    "guard.sqlite3"
-                }),
+                db,
                 rust,
                 lock: Arc::new(Mutex::new(())),
                 discovery_lock: Arc::new(Mutex::new(())),
             });
+            build_tray(app)?;
             Ok(())
         })
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![driftguard_request])
         .run(tauri::generate_context!())
         .expect("Unable to start DriftGuard desktop");
@@ -636,6 +686,48 @@ mod tests {
         assert!(validate_request(&command).is_err());
         let file = json!({"action": "harness_scan", "config_path": "/etc/passwd"});
         assert!(validate_request(&file).is_err());
+    }
+
+    #[test]
+    fn new_policy_ask_and_audit_actions_accept_only_their_own_fields() {
+        let accepted = [
+            json!({"action":"argument_rules"}),
+            json!({"action":"set_argument_rule","server_id":"files","tool_name":"read_file",
+                "arg":"path","kind":"path_prefix","config":{"allow":["/work"]}}),
+            json!({"action":"remove_argument_rule","id":3}),
+            json!({"action":"verify_audit","expected_head":"abc","expected_count":4}),
+            json!({"action":"output_mode"}),
+            json!({"action":"set_output_mode","mode":"block"}),
+            json!({"action":"ask_settings"}),
+            json!({"action":"set_ask_settings","mode":"risky","timeout_seconds":45}),
+            json!({"action":"pending_asks"}),
+            json!({"action":"answer_ask","id":1,"decision":"allow","scope":"once"}),
+        ];
+        for request in accepted {
+            assert!(validate_request(&request).is_ok(), "{request}");
+        }
+        // Extra fields, including host overrides, are refused for each one.
+        for action in [
+            "argument_rules",
+            "set_argument_rule",
+            "remove_argument_rule",
+            "verify_audit",
+            "output_mode",
+            "set_output_mode",
+            "ask_settings",
+            "set_ask_settings",
+            "pending_asks",
+            "answer_ask",
+        ] {
+            for extra in ["db", "argv", "executable", "path"] {
+                let mut request = json!({"action":action});
+                request[extra] = json!("/tmp/x");
+                assert!(validate_request(&request).is_err(), "{action} + {extra}");
+            }
+        }
+        assert!(
+            validate_request(&json!({"action":"answer_ask","id":1,"state":"allowed"})).is_err()
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 {
   "identifier": "main-review",
-  "description": "Only the local main window may call the allowlisted review bridge.",
+  "description": "Only the local main window may call the allowlisted review bridge and hear engine events.",
   "windows": ["main"],
-  "permissions": ["allow-driftguard-request"]
+  "permissions": ["allow-driftguard-request", "core:event:allow-listen", "core:event:allow-unlisten"]
 }
