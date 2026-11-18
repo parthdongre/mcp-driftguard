@@ -107,3 +107,7 @@ CREATE TABLE IF NOT EXISTS auto_approvals(
     server_id TEXT NOT NULL, tool_name TEXT NOT NULL, sha256 TEXT NOT NULL, mode TEXT NOT NULL,
     PRIMARY KEY(server_id, tool_name)
 );
+CREATE TABLE IF NOT EXISTS argument_rules(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, server_id TEXT NOT NULL, tool_name TEXT NOT NULL,
+    arg TEXT NOT NULL, kind TEXT NOT NULL, config TEXT NOT NULL, created_at TEXT NOT NULL
+);

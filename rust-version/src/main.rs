@@ -17,8 +17,10 @@ mod https_service;
 mod input;
 mod managed_codex;
 mod oauth;
+mod policy;
 mod review;
 mod servers;
+mod taint;
 mod workspace;
 
 use std::io::{self, Read, Write};

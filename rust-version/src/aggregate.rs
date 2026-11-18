@@ -21,6 +21,7 @@ struct Aggregate {
     addresses: BTreeMap<String, (String, String)>,
     remaining: VecDeque<(Value, usize)>,
     cursor: Option<String>,
+    taint: std::sync::Arc<std::sync::Mutex<crate::taint::Taint>>,
 }
 
 fn public_name(server: &str, tool: &str) -> String {
@@ -76,9 +77,10 @@ impl Aggregate {
 
         for name in names {
             if !self.routes.contains_key(name) {
-                let Ok(route) = gateway::open_registered(self.db.clone(), name).await else {
+                let Ok(mut route) = gateway::open_registered(self.db.clone(), name).await else {
                     continue;
                 };
+                route.share_taint(self.taint.clone());
                 self.routes.insert(name.to_owned(), route);
             }
             let route = self.routes.get_mut(name).unwrap();
@@ -186,6 +188,7 @@ pub async fn serve(db: PathBuf) -> Result<()> {
         addresses: BTreeMap::new(),
         remaining: VecDeque::new(),
         cursor: None,
+        taint: std::sync::Arc::new(std::sync::Mutex::new(crate::taint::Taint::new())),
     };
     let mut downstream = Downstream::default();
     let mut messages = gateway::stdin_messages();

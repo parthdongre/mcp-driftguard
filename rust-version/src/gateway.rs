@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, Notify};
 use tokio::time::{self, Instant, MissedTickBehavior};
 
@@ -319,48 +318,21 @@ pub(crate) struct Gateway {
     config: Value,
     model: Option<crate::decision_model::DecisionModel>,
     model_artifact: Option<String>,
-    private_values: BTreeSet<[u8; 32]>,
+    taint: std::sync::Arc<std::sync::Mutex<crate::taint::Taint>>,
     codex_route: Option<String>,
     registered: bool,
 }
 
-fn private_fields(value: &Value, sensitive: bool, visit: &mut impl FnMut(&str)) {
-    match value {
-        Value::String(text) if sensitive && (12..=8192).contains(&text.len()) => visit(text),
-        Value::Array(values) => values
-            .iter()
-            .for_each(|value| private_fields(value, sensitive, visit)),
-        Value::Object(fields) => fields.iter().for_each(|(key, value)| {
-            let key = key.to_ascii_lowercase();
-            private_fields(
-                value,
-                sensitive
-                    || matches!(
-                        key.as_str(),
-                        "password"
-                            | "api_key"
-                            | "apikey"
-                            | "access_token"
-                            | "refresh_token"
-                            | "private_key"
-                            | "client_secret"
-                            | "authorization"
-                    ),
-                visit,
-            );
-        }),
-        _ => {}
-    }
-}
-
-fn fingerprint(session: &str, text: &str) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    hash.update(session.as_bytes());
-    hash.update(text.as_bytes());
-    hash.finalize().into()
-}
-
 impl Gateway {
+    /// Uses `taint` instead of a private tracker, so every route in one
+    /// aggregate session shares the same memory of sensitive values.
+    pub(crate) fn share_taint(
+        &mut self,
+        taint: std::sync::Arc<std::sync::Mutex<crate::taint::Taint>>,
+    ) {
+        self.taint = taint;
+    }
+
     fn check_binding(&self) -> Result<Option<std::fs::File>> {
         let guard = if self.registered {
             None
@@ -459,6 +431,12 @@ impl Gateway {
             )?;
             return Ok(Err("input_contract"));
         }
+        if !self
+            .store
+            .check_argument_policy(&self.source, &self.session, name, arguments)?
+        {
+            return Ok(Err("argument_policy"));
+        }
         if self.upstream.contains_secret(arguments)
             || crate::contracts::contains_private_key(&serde_json::to_string(arguments)?)
         {
@@ -470,14 +448,10 @@ impl Gateway {
             )?;
             return Ok(Err("credential_in_request"));
         }
-        let mut reused = false;
-        if !self.private_values.is_empty() {
-            private_fields(arguments, true, &mut |text| {
-                reused |= self
-                    .private_values
-                    .contains(&fingerprint(&self.session, text));
-            });
-        }
+        let reused = self
+            .taint
+            .lock()
+            .is_ok_and(|taint| taint.hits_any(arguments));
         if reused {
             self.store.record_preflight_denial(
                 &self.source,
@@ -529,12 +503,10 @@ impl Gateway {
                     !tool_error,
                     tool_error.then_some("upstream_reported_error"),
                 )?;
-                if let Some(structured) = value.get("structuredContent").filter(|_| !tool_error) {
-                    private_fields(structured, false, &mut |text| {
-                        if self.private_values.len() < 1024 {
-                            self.private_values.insert(fingerprint(&self.session, text));
-                        }
-                    });
+                if !tool_error {
+                    if let Ok(mut taint) = self.taint.lock() {
+                        taint.learn(&value);
+                    }
                 }
                 Ok(Ok(value))
             }
@@ -962,7 +934,7 @@ async fn connect_gateway(
         config,
         model,
         model_artifact,
-        private_values: BTreeSet::new(),
+        taint: std::sync::Arc::new(std::sync::Mutex::new(crate::taint::Taint::new())),
         codex_route,
         registered,
     };

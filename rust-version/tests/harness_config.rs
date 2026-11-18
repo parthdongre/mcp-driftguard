@@ -434,6 +434,31 @@ fn standalone_gateway_registers_a_route_before_any_harness_connects() {
         result["result"]["content"][0]["text"], "DriftGuard live integration check\n",
         "{result}"
     );
+    // A call limit set while the session is running applies to the next call.
+    let rule = request(
+        serde_json::json!({"action":"set_argument_rule","server_id":"sample",
+        "tool_name":"read_sample","kind":"max_calls","config":{"max":1,"window_seconds":60}}),
+    );
+    assert_eq!(rule["ok"], true, "{rule}");
+    let limited = rpc_gateway(
+        serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":"read_sample","arguments":{}}}),
+    );
+    assert_eq!(
+        limited["error"]["data"]["reason"], "argument_policy",
+        "{limited}"
+    );
+    let removed =
+        request(serde_json::json!({"action":"remove_argument_rule","id":rule["data"]["id"]}));
+    assert_eq!(removed["data"]["removed"], 1, "{removed}");
+    let again = rpc_gateway(
+        serde_json::json!({"jsonrpc":"2.0","id":4,"method":"tools/call",
+        "params":{"name":"read_sample","arguments":{}}}),
+    );
+    assert_eq!(
+        again["result"]["content"][0]["text"], "DriftGuard live integration check\n",
+        "{again}"
+    );
     drop(input);
     assert!(gateway.wait().unwrap().success());
     let activity = request(serde_json::json!({"action":"sentinel_calls"}));

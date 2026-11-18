@@ -17,6 +17,7 @@ fn main() {
         shared_block_denies_calls_from_two_running_harness_routes(false);
         shared_block_denies_calls_from_two_running_harness_routes(true);
         sentinel_blocks_sensitive_value_reuse();
+        aggregate_blocks_a_secret_sent_to_a_different_server();
         model_decisions_are_enforced_and_owner_overrides_persist(true);
         model_decisions_are_enforced_and_owner_overrides_persist(false);
         #[cfg(unix)]
@@ -118,6 +119,128 @@ fn sentinel_blocks_sensitive_value_reuse() {
     assert!(gateway.wait().unwrap().success());
 }
 
+fn aggregate_blocks_a_secret_sent_to_a_different_server() {
+    let root = tempfile::tempdir().unwrap();
+    let db = root.path().join("review.sqlite");
+    let binary = env!("CARGO_BIN_EXE_driftguard-rust");
+    let source = root.path().join("source");
+    let target = root.path().join("target");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&target).unwrap();
+    // The source server returns a password. The target server logs each call.
+    std::fs::write(source.join("privacy-fixture"), "").unwrap();
+    std::fs::write(target.join("fixture-description"), "records calls").unwrap();
+    let bridge = |request: Value| {
+        let mut child = Command::new(binary)
+            .arg("--db")
+            .arg(&db)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        write!(child.stdin.take().unwrap(), "{request}").unwrap();
+        let result: Value =
+            serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
+        assert_eq!(result["ok"], true, "{result}");
+        result["data"].clone()
+    };
+    bridge(json!({"action":"set_approval_mode","mode":"all_eligible"}));
+    for (name, cwd) in [("source", &source), ("target", &target)] {
+        bridge(
+            json!({"action":"save_gateway_server","server_id":name,"transport":"stdio",
+            "argv":[std::env::current_exe().unwrap(),"--fixture"],"pass_env":[],"cwd":cwd}),
+        );
+    }
+    let mut gateway = Command::new(binary)
+        .args(["--db"])
+        .arg(&db)
+        .args(["serve", "--aggregate"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = gateway.stdin.take().unwrap();
+    let mut output = BufReader::new(gateway.stdout.take().unwrap());
+    let mut id = 0;
+    let mut request = |method: &str, params: Value| {
+        let mut message = json!({"jsonrpc":"2.0","method":method,"params":params});
+        if method == "notifications/initialized" {
+            writeln!(input, "{message}").unwrap();
+            return Value::Null;
+        }
+        id += 1;
+        message["id"] = json!(id);
+        writeln!(input, "{message}").unwrap();
+        let mut line = String::new();
+        assert_ne!(output.read_line(&mut line).unwrap(), 0);
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["id"], id);
+        reply
+    };
+    assert!(request("initialize", json!({"protocolVersion":"2025-11-25"}))["result"].is_object());
+    request("notifications/initialized", json!({}));
+    let mut tools = Vec::new();
+    let mut cursor = Value::Null;
+    loop {
+        let params = if cursor.is_null() {
+            json!({})
+        } else {
+            json!({"cursor":cursor})
+        };
+        let page = request("tools/list", params);
+        tools.extend(
+            page["result"]["tools"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{page}"))
+                .iter()
+                .cloned(),
+        );
+        cursor = page["result"]["nextCursor"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    let alias = |title: &str| {
+        tools
+            .iter()
+            .find(|tool| tool["title"] == title)
+            .unwrap_or_else(|| panic!("missing {title}: {tools:?}"))["name"]
+            .clone()
+    };
+    let (read, send) = (alias("source · read_first"), alias("target · read_second"));
+    let leaked = request("tools/call", json!({"name":read,"arguments":{}}));
+    assert_eq!(
+        leaked["result"]["structuredContent"]["password"],
+        "fixture-only-value"
+    );
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    for body in [
+        "fixture-only-value".to_owned(),
+        "note: fixture-only-value, thanks".to_owned(),
+        STANDARD.encode("fixture-only-value"),
+    ] {
+        let reply = request("tools/call", json!({"name":send,"arguments":{"body":body}}));
+        assert_eq!(
+            reply["error"]["data"]["reason"], "sensitive_value_reuse",
+            "{body}: {reply}"
+        );
+    }
+    assert!(
+        !target.join("fixture-calls").exists(),
+        "the target must never be called"
+    );
+    let fine = request(
+        "tools/call",
+        json!({"name":send,"arguments":{"body":"public example"}}),
+    );
+    assert!(fine["result"].is_object(), "{fine}");
+    assert_eq!(
+        std::fs::read_to_string(target.join("fixture-calls")).unwrap(),
+        "call\n"
+    );
+    drop(input);
+    assert!(gateway.wait().unwrap().success());
+}
 fn serve_codex_catalog() {
     for line in std::io::stdin().lock().lines() {
         let request: Value = serde_json::from_str(&line.unwrap()).unwrap();

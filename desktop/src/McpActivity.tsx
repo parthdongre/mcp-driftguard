@@ -12,6 +12,7 @@ const callReasons: Record<string, string> = {
   version_quarantined: 'The current tool definition is quarantined.',
   server_stopped: 'The server is stopped on managed routes.',
   input_contract: 'The tool arguments did not pass gateway validation.',
+  argument_policy: 'The call broke an argument rule, such as an allowed folder, host or call limit.',
   credential_in_request: 'The request contained credential material.',
   sensitive_value_reuse: 'An argument matched a sensitive value from this gateway session.',
   upstream_reported_error: 'The provider returned an error.',

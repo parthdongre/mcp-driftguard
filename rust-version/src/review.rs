@@ -460,6 +460,31 @@ impl ReviewStore {
                 tx.commit()?;
                 Ok(value)
             }
+            "argument_rules" => crate::policy::list(&self.0),
+            "set_argument_rule" => {
+                let tx = self
+                    .0
+                    .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let saved = crate::policy::set(&tx, request)?;
+                event(&tx, "argument_rule_added", "workspace", None, saved.clone())?;
+                tx.commit()?;
+                Ok(saved)
+            }
+            "remove_argument_rule" => {
+                let tx = self
+                    .0
+                    .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let removed = crate::policy::remove(&tx, request)?;
+                event(
+                    &tx,
+                    "argument_rule_removed",
+                    "workspace",
+                    None,
+                    request["id"].clone(),
+                )?;
+                tx.commit()?;
+                Ok(removed)
+            }
             "monitoring_settings" => Ok(serde_json::to_value(self.monitoring_settings()?)?),
             "set_monitoring_settings" => {
                 let settings: MonitoringSettings =
@@ -1533,6 +1558,33 @@ impl ReviewStore {
             name,
             id,
         })
+    }
+
+    /// Evaluates argument rules for a call. A violation is recorded as a
+    /// denied call with the rule that caused it.
+    pub fn check_argument_policy(
+        &mut self,
+        source: &str,
+        session: &str,
+        name: &str,
+        arguments: &Value,
+    ) -> Result<bool> {
+        let Some(violation) = crate::policy::check(&self.0, source, name, arguments)? else {
+            return Ok(true);
+        };
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let id = record_denial(&tx, source, session, name, None, "argument_policy")?;
+        event(
+            &tx,
+            "gateway_call_blocked",
+            source,
+            Some(name),
+            json!({"call_id":id,"reason":"argument_policy","rule_id":violation.rule_id,"rule":violation.kind}),
+        )?;
+        tx.commit()?;
+        Ok(false)
     }
 
     pub fn record_preflight_denial(
