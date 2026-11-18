@@ -67,6 +67,7 @@ async function checkRustConnection(engine) {
   tab.on('request', request => { if (!request.url().startsWith(base) && !request.url().startsWith('data:')) external.push(request.url()); });
   const toolActivity = [];
   let gateway;
+  let watcher;
   try {
     assert.ok((await bridge({ action: 'set_approval_mode', mode: 'manual' })).ok);
     await tab.exposeFunction('__qa_rust_bridge', (command, args) => {
@@ -74,7 +75,18 @@ async function checkRustConnection(engine) {
       if (args.request.action === 'tool_activity') toolActivity.push(args.request);
       return bridge(args.request);
     });
-    await tab.addInitScript(() => { window.__TAURI_INTERNALS__ = { invoke: (command, args) => window.__qa_rust_bridge(command, args) }; });
+    await tab.addInitScript(() => {
+      // Just enough of Tauri's event API for `listen`. The test pushes the engine's
+      // own watch events through it.
+      window.__qa_handlers = {};
+      window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+      window.__qa_emit = payload => Object.values(window.__qa_handlers).forEach(handler => handler({ event: 'driftguard-event', id: 0, payload }));
+      let next = 1;
+      window.__TAURI_INTERNALS__ = {
+        transformCallback: callback => { const id = next++; window.__qa_handlers[id] = callback; return id; },
+        invoke: (command, args) => command.startsWith('plugin:event|') ? Promise.resolve(next++) : window.__qa_rust_bridge(command, args),
+      };
+    });
     await tab.goto(base);
     await tab.getByRole('heading', { name: 'MCP graph', exact: true }).waitFor();
     await tab.getByRole('region', { name: 'MCP activity log' }).waitFor();
@@ -210,6 +222,40 @@ async function checkRustConnection(engine) {
     await tab.getByRole('button', { name: 'Stop managed server', exact: true }).waitFor();
     assert.equal((await exchange({ id: 33, method: 'tools/list' })).result.tools.length, 1);
     check('Sentinel stops real gateway calls, records the cause, and restores eligible tools', true);
+    // A call that needs a person's answer, end to end: a real gateway holds it, a
+    // real watch process announces it, and the interface asks.
+    watcher = spawn(engine, ['--db', db, 'watch'], { env: environment, stdio: ['pipe', 'pipe', 'inherit'] });
+    createInterface({ input: watcher.stdout }).on('line', line => {
+      try {
+        const event = JSON.parse(line);
+        if (event.event) tab.evaluate(payload => window.__qa_emit(payload), event).catch(() => {});
+      } catch { /* ignore a partial line */ }
+    });
+    assert.ok((await bridge({ action: 'set_ask_settings', mode: 'all', timeout_seconds: 5 })).ok);
+    const sampleCall = id => exchange({ id, method: 'tools/call', params: { name: 'read_sample', arguments: {} } });
+    const prompt = tab.getByRole('dialog');
+    let waitingCall = sampleCall(40);
+    await prompt.getByRole('heading', { name: 'codex wants to run read_sample' }).waitFor();
+    await prompt.getByText('The workspace asks before every call.').waitFor();
+    await auditAccessibility('permission-prompt', tab);
+    await tab.screenshot({ path: fileURLToPath(new URL('permission-prompt.png', output)) });
+    await prompt.getByRole('button', { name: 'Allow once', exact: true }).click();
+    assert.equal((await waitingCall).result.content[0].text, 'DriftGuard live integration check\n');
+    await prompt.waitFor({ state: 'detached' });
+    waitingCall = sampleCall(41);
+    await prompt.getByRole('button', { name: 'Deny', exact: true }).click();
+    assert.equal((await waitingCall).error.data.reason, 'ask_denied');
+    // Closing the prompt does not allow the call. It stays waiting, is announced
+    // in the banner, and is denied when the time runs out.
+    waitingCall = sampleCall(42);
+    await prompt.getByRole('heading', { name: 'codex wants to run read_sample' }).waitFor();
+    await prompt.getByRole('button', { name: 'Close dialog', exact: true }).click();
+    await tab.getByText('1 call is waiting for your answer. Unanswered calls are denied.').waitFor();
+    assert.equal((await waitingCall).error.data.reason, 'ask_expired');
+    await tab.getByText('1 call is waiting', { exact: false }).waitFor({ state: 'detached' });
+    assert.ok((await bridge({ action: 'set_ask_settings', mode: 'off' })).ok);
+    assert.equal((await bridge({ action: 'verify_audit' })).data.ok, true);
+    check('A call that needs a decision is held, shown to the user, and denied when refused, closed or ignored', true);
     await tab.getByRole('button', { name: 'Security review', exact: true }).click();
     await tab.getByRole('button', { name: 'read_sample · gateway:codex:driftguard-sample', exact: true }).click();
     await tab.getByRole('button', { name: 'Block across harnesses', exact: true }).click();
@@ -318,6 +364,7 @@ async function checkRustConnection(engine) {
     check('Rust harness UI configures, approves, blocks, unblocks, and disconnects a live MCP session', true);
   } finally {
     gateway?.kill();
+    watcher?.kill();
     await tab.close();
     await rm(home, { recursive: true, force: true });
   }

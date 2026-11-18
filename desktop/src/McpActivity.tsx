@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { request } from './bridge';
+import { fallbackInterval } from './engine-events';
 import type { BridgeRequest, McpActivityEvent } from './types';
 
 const PAGE_SIZE = 100;
@@ -58,7 +59,9 @@ const describe = (event: McpActivityEvent) => {
   return '';
 };
 
-export function McpActivity({ sources, showChecks, onShowChecks, onHistory }: {
+export function McpActivity({ engineConnected, engineVersion, sources, showChecks, onShowChecks, onHistory }: {
+  engineConnected: boolean;
+  engineVersion: number;
   sources: Map<string, string>;
   showChecks: boolean;
   onShowChecks: (value: boolean) => void;
@@ -76,11 +79,13 @@ export function McpActivity({ sources, showChecks, onShowChecks, onHistory }: {
       {filters.map(([id, label]) => <button key={id} className="button subtle" aria-pressed={category === id}
         onClick={() => setCategory(id)}>{label}</button>)}
     </div>
-    <McpActivityLog key={category + showChecks} sources={sources} includeChecks={showChecks} category={category} onHistory={onHistory} />
+    <McpActivityLog engineConnected={engineConnected} engineVersion={engineVersion} key={category + showChecks} sources={sources} includeChecks={showChecks} category={category} onHistory={onHistory} />
   </section>;
 }
 
-function McpActivityLog({ sources, includeChecks, category, onHistory }: {
+function McpActivityLog({ engineConnected, engineVersion, sources, includeChecks, category, onHistory }: {
+  engineConnected: boolean;
+  engineVersion: number;
   sources: Map<string, string>;
   includeChecks: boolean;
   category: BridgeRequest['category'];
@@ -102,11 +107,11 @@ function McpActivityLog({ sources, includeChecks, category, onHistory }: {
       } catch {
         if (active) setReadError('Could not refresh MCP activity.');
       }
-      if (active) timer = setTimeout(() => { void poll(); }, 2500);
+      if (active) timer = setTimeout(() => { void poll(); }, fallbackInterval(engineConnected, 2500));
     };
     void poll();
     return () => { active = false; clearTimeout(timer); };
-  }, [includeChecks, category]);
+  }, [includeChecks, category, engineConnected, engineVersion]);
 
   const lastId = older.at(-1)?.id ?? latest?.at(-1)?.id;
   const canLoadOlder = !allLoaded && (older.length > 0 || latest?.length === PAGE_SIZE);

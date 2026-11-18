@@ -89,7 +89,9 @@ export type BridgeAction = 'live_connect' | 'live_status' | 'live_verify' | 'liv
   'connection_graph' | 'mcp_activity' | 'monitoring_settings' | 'set_monitoring_settings' | 'sync_harness_catalogs' | 'harness_helpers' | 'tool_activity' | 'definition_alerts' | 'dismiss_definition_alerts' |
   'sentinel_calls' | 'sentinel_evidence' | 'sentinel_stop' | 'sentinel_resume' | 'sentinel_clear' |
   'import_definitions' | 'approve' | 'deny' | 'quarantine' | 'release_quarantine' | 'block_tool' | 'unblock_tool' |
-  'block_tool_all' | 'unblock_tool_all';
+  'block_tool_all' | 'unblock_tool_all' |
+  'argument_rules' | 'set_argument_rule' | 'remove_argument_rule' | 'verify_audit' | 'output_mode' | 'set_output_mode' |
+  'ask_settings' | 'set_ask_settings' | 'pending_asks' | 'answer_ask';
 export type ReviewAction = 'approve' | 'deny' | 'quarantine' | 'release_quarantine' |
   'block_tool' | 'unblock_tool' | 'block_tool_all' | 'unblock_tool_all';
 export interface BridgeRequest {
@@ -115,6 +117,30 @@ export interface BridgeRequest {
   cwd?: string;
   pass_env?: string[];
   source?: import('./host-catalog-utils').HostSource;
+  arg?: string;
+  kind?: RuleKind;
+  config?: Record<string, unknown>;
+  id?: number;
+  expected_head?: string;
+  expected_count?: number;
+  timeout_seconds?: number;
+  decision?: 'allow' | 'deny';
+  scope?: 'once' | 'session' | 'version';
+}
+export type RuleKind = 'path_prefix' | 'url_host' | 'max_calls' | 'ask';
+export type AskMode = 'off' | 'risky' | 'all';
+export type OutputMode = 'off' | 'label' | 'block';
+export interface ArgumentRule {
+  id: number; server_id: string; tool_name: string; arg: string; kind: RuleKind;
+  config: { allow?: string[]; max?: number; window_seconds?: number }; created_at: string;
+}
+export interface PendingAsk {
+  id: number; source: string; client: string | null; server_id: string | null; tool_name: string;
+  sha256: string; preview: string | null; reason: string; created_at: string; expires_at: string;
+}
+export interface AuditStatus {
+  ok: boolean; chained?: number; head?: string | null; before_chain_started?: number;
+  first_bad_event?: number; reason?: string;
 }
 export interface DemoFixture { overview: Overview; tools: ToolRecord[]; reviews: Review[]; history: HistoryVersion[]; activity: AuditEvent[]; }
 

@@ -14,6 +14,10 @@ import type { HelpersReport } from './HarnessHelpers';
 import { catalogLabel } from './catalog-connections';
 import { ConnectionGraph } from './ConnectionGraph';
 import { HarnessStatus } from './HarnessStatus';
+import { AskPrompt } from './AskPrompt';
+import type { AskAnswer } from './AskPrompt';
+import { useEngineEvents } from './useEngineEvents';
+import { fallbackInterval } from './engine-events';
 import { McpActivity } from './McpActivity';
 import { ApprovalSettings, McpSettings, readGraphPreferences } from './McpSettings';
 import { Sentinel } from './Sentinel';
@@ -98,6 +102,10 @@ export default function App() {
   demoActive.current = !!demo;
   const searchRef = useRef<HTMLInputElement>(null);
   const native = hasNativeBridge();
+  const engine = useEngineEvents(native);
+  const [dismissedAsks, setDismissedAsks] = useState<number[]>([]);
+  const [askBusy, setAskBusy] = useState(false);
+  const [askError, setAskError] = useState('');
   const sources = useMemo(() => new Map(workspace.overview.server_list?.map(source =>
     [source.server_id, source.display_name || source.server_id])), [workspace.overview.server_list]);
   const filteredTools = useMemo(() => filterCatalog(workspace.tools, sources, catalogFilters),
@@ -125,6 +133,18 @@ export default function App() {
   }, [demo, native, send]);
 
   useEffect(() => { void reload(); return () => { requestSequence.current += 1; }; }, [reload]);
+  // The engine says when something changed, so the workspace refreshes then instead of on a timer.
+  useEffect(() => { if (engine.version > 0 && !demo) void reload(true); }, [engine.version, demo, reload]);
+  const visibleAsk = demo ? undefined : engine.asks.find(ask => !dismissedAsks.includes(ask.id));
+  const answerAsk = async (ask: { id: number }, answer: AskAnswer) => {
+    setAskBusy(true); setAskError('');
+    try {
+      await request({ action: 'answer_ask', id: ask.id, decision: answer.decision, scope: answer.scope });
+      setDismissedAsks(current => [...current, ask.id]);
+    } catch (failure) {
+      setAskError(failure instanceof Error ? failure.message : 'The answer could not be saved.');
+    } finally { setAskBusy(false); }
+  };
   const scanHelpers = useCallback((manual = false) => {
     if (helperRequest.current) return helperRequest.current;
     if (manual) setHelpersLoading(true);
@@ -216,7 +236,7 @@ export default function App() {
       } finally {
         if (active) {
           setGraphLoading(false);
-          timer = setTimeout(() => { void poll(); }, page === 'graph' ? 1000 : 5000);
+          timer = setTimeout(() => { void poll(); }, fallbackInterval(engine.connected, page === 'graph' ? 1000 : 5000));
         }
       }
     };
@@ -226,7 +246,7 @@ export default function App() {
       else { setGraphRoutes(null); setGraphLoading(false); }
     }).catch(() => { if (active) setGraphLoading(false); });
     return () => { active = false; clearTimeout(timer); };
-  }, [demo, native, page, refreshCount, sentinelRefresh]);
+  }, [demo, native, page, refreshCount, sentinelRefresh, engine.connected]);
   useEffect(() => {
     if (!native || demo) return;
     let active = true;
@@ -245,11 +265,11 @@ export default function App() {
       } catch {
         // Keep the last alert while the local engine is busy.
       }
-      if (active) timer = setTimeout(() => { void poll(); }, 2500);
+      if (active) timer = setTimeout(() => { void poll(); }, fallbackInterval(engine.connected, 2500));
     };
     void poll();
     return () => { active = false; clearTimeout(timer); };
-  }, [demo, native, reload]);
+  }, [demo, native, reload, engine.connected]);
   useEffect(() => {
     if (!native || demo || page !== 'activity') return;
     let active = true;
@@ -264,11 +284,11 @@ export default function App() {
       } catch {
         // Keep the last recorded events while the local engine is busy.
       }
-      if (active) timer = setTimeout(() => { void poll(); }, 2500);
+      if (active) timer = setTimeout(() => { void poll(); }, fallbackInterval(engine.connected, 2500));
     };
     void poll();
     return () => { active = false; clearTimeout(timer); };
-  }, [activityTool, demo, native, page, graphRoutes]);
+  }, [activityTool, demo, native, page, graphRoutes, engine.connected, engine.version]);
   useEffect(() => {
     window.scrollTo({ top: 0 });
     document.getElementById('main-content')?.focus({ preventScroll: true });
@@ -410,6 +430,7 @@ export default function App() {
       <div className={`mode-banner ${demo ? 'demo' : ''}`}><Icon name={demo ? 'research' : 'lock'} size={15} /><span>{demo ? 'Isolated research fixture · Decisions reset on exit' : native ? 'Gateway protection applies to routed calls.' : 'Browser preview · Native gateway unavailable · No MCP connections are protected'}</span>
         {demo ? <button onClick={exitDemo}>Exit demo</button> : <button onClick={() => startDemo()}>Explore guided demo <Icon name="arrow" size={13} /></button>}</div>
       <main id="main-content" tabIndex={-1}>
+        {!demo && engine.asks.length > 0 && !visibleAsk ? <div className="ask-banner" role="status"><span>{engine.asks.length} {engine.asks.length === 1 ? 'call is' : 'calls are'} waiting for your answer. Unanswered calls are denied.</span><button className="button primary" onClick={() => setDismissedAsks([])}>Review</button></div> : null}
         <div className="page-heading"><div><h1>{heading}</h1></div>
           {page === 'overview' && !demo ? <button className="button primary" onClick={() => setPage('connections')}><Icon name="connections" size={16} />Set up MCP</button> : null}
           {page === 'overview' && workspace.tools.length > 0 ? <button className="button subtle" onClick={() => setPage('graph')}><Icon name="graph" size={16} />Open MCP graph</button> : null}
@@ -479,7 +500,7 @@ export default function App() {
           onConnect={() => setPage('connections')} onDemo={() => startDemo('graph')} native={native}
           searchRef={searchRef} onActivity={openToolActivity}
           onEvidence={(source, name, view) => void openGraphEvidence(source, name, view)} />
-          {!demo && rustEngine ? <><McpActivity sources={sources}
+          {!demo && rustEngine ? <><McpActivity engineConnected={engine.connected} engineVersion={engine.version} sources={sources}
             showChecks={showCatalogChecks ?? graphPreferences.showChecks} onShowChecks={setShowCatalogChecks}
             onHistory={(source, tool) => void openGraphEvidence(source, tool, 'history')} />
             <Sentinel calls={sentinelCalls} routes={graphRoutes ?? []}
@@ -554,6 +575,7 @@ export default function App() {
       </main>
     </div>
     {approval ? <Dialog title="Approve this exact version?" onClose={() => { if (!busy) { setApproval(null); setApprovalError(''); } }}>{approvalError ? <div className="error-banner" role="alert"><Icon name="alert" size={18} /><span>{approvalError}</span></div> : null}<div className="approval-context"><span className={`badge ${approval.classification === 'C3' ? 'danger' : 'warning'}`}>{approval.classification ? `${approval.classification} · ${classLabels[approval.classification]}` : 'First observation'}</span><h3>{approval.tool_name}</h3><p>This trusts the observed definition for <strong>{approval.server_id}</strong>. Future changes are evaluated against this approval.</p><p className="small muted">Approval is not a verification of server runtime behavior. Review the source and requested capabilities independently.</p><code>{approval.sha256}</code></div><div className="dialog-actions"><button className="button subtle" disabled={busy} onClick={() => setApproval(null)}>Cancel</button><button className="button primary" disabled={busy} onClick={() => void decide('approve')}>{busy ? 'Saving…' : demo ? 'Approve fixture version' : 'Approve reviewed version'}</button></div></Dialog> : null}
+    {visibleAsk ? <AskPrompt ask={visibleAsk} waiting={engine.asks.length} busy={askBusy} error={askError} onAnswer={(ask, answer) => void answerAsk(ask, answer)} onLater={() => { setAskError(''); setDismissedAsks(current => [...current, visibleAsk.id]); }} /> : null}
     {exportOpen ? <Dialog title="Export an audit summary" wide onClose={() => setExportOpen(false)}><p className="dialog-copy">This summary includes event types and timestamps. Definitions, arguments, reasons, identities, and event details are omitted. Inspect it before sharing.</p><textarea className="export-preview" readOnly value={safeAuditExport(events, !!demo)} aria-label="Audit summary preview" /><div className="dialog-actions"><button className="button subtle" onClick={() => setExportOpen(false)}>Close</button><button className="button primary" onClick={() => downloadText('driftguard-audit-summary.json', safeAuditExport(events, !!demo))}><Icon name="download" size={15} />Download JSON</button></div></Dialog> : null}
   </div>;
 }
