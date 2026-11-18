@@ -427,6 +427,41 @@ impl ReviewStore {
             }
             "verify_audit" => crate::audit::verify(&self.0, request),
             "output_mode" => Ok(json!({"mode":self.output_mode()?.name()})),
+            "ask_settings" => {
+                let (mode, timeout) = crate::asks::settings(&self.0)?;
+                Ok(json!({"mode":mode.name(),"timeout_seconds":timeout}))
+            }
+            "set_ask_settings" => {
+                let tx = self
+                    .0
+                    .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let saved = crate::asks::save_settings(&tx, request)?;
+                event(
+                    &tx,
+                    "ask_settings_changed",
+                    "workspace",
+                    None,
+                    saved.clone(),
+                )?;
+                tx.commit()?;
+                Ok(saved)
+            }
+            "pending_asks" => crate::asks::list(&self.0),
+            "answer_ask" => {
+                let tx = self
+                    .0
+                    .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let (source, tool, _, state, scope) = crate::asks::answer(&tx, request)?;
+                event(
+                    &tx,
+                    "ask_answered",
+                    &source,
+                    Some(&tool),
+                    json!({"id":request["id"],"decision":state,"scope":scope}),
+                )?;
+                tx.commit()?;
+                Ok(json!({"decision":state}))
+            }
             "set_output_mode" => {
                 let mode = request["mode"]
                     .as_str()
@@ -1607,6 +1642,90 @@ impl ReviewStore {
             .as_deref()
             .and_then(crate::outputs::Mode::parse)
             .unwrap_or_default())
+    }
+
+    /// SHA-256 of a definition, as used for approvals.
+    pub fn definition_sha(definition: &Value) -> Result<String> {
+        Ok(hash(&serde_json::to_string(definition)?))
+    }
+
+    /// Why this call needs a person's decision, or `None` when it does not.
+    pub fn ask_needed(
+        &self,
+        source: &str,
+        name: &str,
+        definition: &Value,
+    ) -> Result<Option<String>> {
+        let (mode, _) = crate::asks::settings(&self.0)?;
+        let by_rule = crate::asks::rule_applies(&self.0, source, name)?;
+        let needed = by_rule
+            || mode == crate::asks::Mode::All
+            || (mode == crate::asks::Mode::Risky && crate::asks::risky(definition));
+        if !needed {
+            return Ok(None);
+        }
+        let sha = Self::definition_sha(definition)?;
+        if crate::asks::already_allowed(&self.0, source, name, &sha)? {
+            return Ok(None);
+        }
+        Ok(Some(crate::asks::reason(definition, by_rule, mode)))
+    }
+
+    pub fn ask_timeout(&self) -> Result<u64> {
+        Ok(crate::asks::settings(&self.0)?.1)
+    }
+
+    /// Records a request for a decision and returns its id.
+    pub fn begin_ask(
+        &mut self,
+        source: &str,
+        session: &str,
+        name: &str,
+        definition: &Value,
+        arguments: &Value,
+        reason: &str,
+    ) -> Result<i64> {
+        let sha = Self::definition_sha(definition)?;
+        let timeout = self.ask_timeout()?;
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::asks::prune(&tx)?;
+        let id = crate::asks::create(
+            &tx,
+            source,
+            session,
+            name,
+            &sha,
+            &crate::asks::preview(arguments),
+            reason,
+            timeout,
+        )?;
+        event(
+            &tx,
+            "ask_created",
+            source,
+            Some(name),
+            json!({"id":id,"reason":reason}),
+        )?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// `(state, scope)` of a request.
+    pub fn ask_state(&self, id: i64) -> Result<Option<(String, Option<String>)>> {
+        crate::asks::state(&self.0, id)
+    }
+
+    /// Marks an unanswered request as expired and erases its preview.
+    pub fn expire_ask(&mut self, id: i64, source: &str, name: &str) -> Result<()> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        crate::asks::expire(&tx, id)?;
+        event(&tx, "ask_expired", source, Some(name), json!({"id":id}))?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Records an event about one tool, with details.

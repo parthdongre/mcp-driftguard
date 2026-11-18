@@ -113,3 +113,16 @@ CREATE TABLE IF NOT EXISTS argument_rules(
 );
 CREATE TABLE IF NOT EXISTS event_chain(id INTEGER PRIMARY KEY, hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS output_policy(id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS pending_asks(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, session TEXT NOT NULL,
+    tool TEXT NOT NULL, sha256 TEXT NOT NULL, preview TEXT, reason TEXT NOT NULL,
+    created_at TEXT NOT NULL, expires_at TEXT NOT NULL, state TEXT NOT NULL,
+    scope TEXT, decided_at TEXT
+);
+CREATE TABLE IF NOT EXISTS ask_allowed(
+    server_id TEXT NOT NULL, tool_name TEXT NOT NULL, sha256 TEXT NOT NULL,
+    PRIMARY KEY(server_id, tool_name, sha256)
+);
+CREATE TABLE IF NOT EXISTS ask_settings(
+    id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL, timeout_seconds INTEGER NOT NULL
+);

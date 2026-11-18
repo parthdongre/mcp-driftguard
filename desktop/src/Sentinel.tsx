@@ -29,6 +29,8 @@ const reasons: Record<string, string> = {
   sensitive_value_reuse: 'An argument matched a sensitive value previously observed in this gateway session.',
   input_contract: 'The arguments or tool contract failed validation.',
   output_policy: 'The tool result looked like instructions to the assistant, and the output setting blocks those results.',
+  ask_denied: 'The request to run this call was declined.',
+  ask_expired: 'The request to run this call timed out without an answer.',
   argument_policy: 'An argument rule denied the call, for example a path or host outside the allowed list, or a call limit.',
   tool_unavailable: 'The tool was absent from the current server catalog.',
   upstream_or_output_failure: 'The request reached upstream processing. Delivery failed and external effects may be unknown.',

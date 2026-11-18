@@ -20,6 +20,7 @@ fn main() {
         shared_block_denies_calls_from_two_running_harness_routes(true);
         sentinel_blocks_sensitive_value_reuse();
         gateway_survives_a_chatty_server_and_a_late_reply();
+        gateway_asks_before_a_risky_call();
         aggregate_blocks_a_secret_sent_to_a_different_server();
         model_decisions_are_enforced_and_owner_overrides_persist(true);
         model_decisions_are_enforced_and_owner_overrides_persist(false);
@@ -300,6 +301,7 @@ fn serve_chatty() {
             "tools/list" => json!({"tools":[{"name":"read_note","description":"Read a note.",
                 "inputSchema":{"type":"object"}}]}),
             "tools/call" => {
+                record("called");
                 if std::path::Path::new("crash").exists() {
                     std::process::exit(1);
                 }
@@ -473,6 +475,189 @@ fn gateway_survives_a_chatty_server_and_a_late_reply() {
         root.path().join("cancelled").exists(),
         "no cancel reached the server"
     );
+    drop(input);
+    assert!(gateway.wait().unwrap().success());
+}
+fn gateway_asks_before_a_risky_call() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("server.json");
+    let db = root.path().join("review.sqlite");
+    let binary = env!("CARGO_BIN_EXE_driftguard-rust");
+    std::fs::write(
+        &profile,
+        json!({"server_id":"chatty","cwd":root.path(),
+        "argv":[std::env::current_exe().unwrap(),"--chatty"]})
+        .to_string(),
+    )
+    .unwrap();
+    let bridge = |request: Value| {
+        let mut child = Command::new(binary)
+            .arg("--db")
+            .arg(&db)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        write!(child.stdin.take().unwrap(), "{request}").unwrap();
+        let result: Value =
+            serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
+        assert_eq!(result["ok"], true, "{result}");
+        result["data"].clone()
+    };
+    let mut gateway = Command::new(binary)
+        .arg("--db")
+        .arg(&db)
+        .arg("serve")
+        .arg(&profile)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = gateway.stdin.take().unwrap();
+    let mut output = BufReader::new(gateway.stdout.take().unwrap());
+    let mut id = 0;
+    let mut send = |input: &mut std::process::ChildStdin, method: &str, params: Value| {
+        id += 1;
+        writeln!(
+            input,
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+        )
+        .unwrap();
+        id
+    };
+    let mut read = |wanted: i64| loop {
+        let mut line = String::new();
+        assert_ne!(
+            output.read_line(&mut line).unwrap(),
+            0,
+            "the gateway exited"
+        );
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        if reply["id"] == wanted {
+            return reply;
+        }
+    };
+    let first = send(
+        &mut input,
+        "initialize",
+        json!({"protocolVersion":"2025-11-25"}),
+    );
+    assert!(read(first)["result"].is_object());
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    let source = "gateway:direct:chatty";
+    let review = bridge(json!({"action":"review","server_id":source,"tool_name":"read_note"}));
+    bridge(
+        json!({"action":"approve","server_id":source,"tool_name":"read_note",
+        "expected_sha256":review["sha256"],"expected_revision":review["revision"]}),
+    );
+    let upstream_calls = || {
+        std::fs::read_to_string(root.path().join("called")).map_or(0, |text| text.lines().count())
+    };
+    let waiting = || {
+        for _ in 0..150 {
+            let asks = bridge(json!({"action":"pending_asks"}));
+            if let Some(ask) = asks.as_array().and_then(|asks| asks.first()) {
+                return ask.clone();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("no request for permission appeared");
+    };
+    let arguments = json!({"path":"/tmp/report.txt","api_key":"supersecretvalue1234"});
+
+    // Asking is off by default: the call goes straight through.
+    let id = send(
+        &mut input,
+        "tools/call",
+        json!({"name":"read_note","arguments":arguments}),
+    );
+    assert_eq!(read(id)["result"]["content"][0]["text"], "note");
+    assert_eq!(upstream_calls(), 1);
+
+    // The tool does not claim to be read-only, so "risky" asks.
+    bridge(json!({"action":"set_ask_settings","mode":"risky","timeout_seconds":5}));
+
+    // 1. Nobody answers: the call is denied when the time runs out.
+    let id = send(
+        &mut input,
+        "tools/call",
+        json!({"name":"read_note","arguments":arguments}),
+    );
+    let ask = waiting();
+    assert_eq!(ask["tool_name"], "read_note");
+    assert_eq!(ask["client"], "direct");
+    assert!(ask["preview"].as_str().unwrap().contains("/tmp/report.txt"));
+    assert!(
+        !ask["preview"]
+            .as_str()
+            .unwrap()
+            .contains("supersecretvalue1234"),
+        "{ask}"
+    );
+    assert_eq!(read(id)["error"]["data"]["reason"], "ask_expired");
+    assert_eq!(upstream_calls(), 1, "the server must not be called");
+    assert!(bridge(json!({"action":"pending_asks"}))
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // 2. A person refuses.
+    bridge(json!({"action":"set_ask_settings","mode":"risky","timeout_seconds":30}));
+    let id = send(
+        &mut input,
+        "tools/call",
+        json!({"name":"read_note","arguments":arguments}),
+    );
+    let ask = waiting();
+    bridge(json!({"action":"answer_ask","id":ask["id"],"decision":"deny"}));
+    assert_eq!(read(id)["error"]["data"]["reason"], "ask_denied");
+    assert_eq!(upstream_calls(), 1);
+
+    // 3. A person allows this one call. The next call asks again.
+    let id = send(
+        &mut input,
+        "tools/call",
+        json!({"name":"read_note","arguments":arguments}),
+    );
+    let ask = waiting();
+    bridge(json!({"action":"answer_ask","id":ask["id"],"decision":"allow","scope":"once"}));
+    assert_eq!(read(id)["result"]["content"][0]["text"], "note");
+    assert_eq!(upstream_calls(), 2);
+    let id = send(
+        &mut input,
+        "tools/call",
+        json!({"name":"read_note","arguments":arguments}),
+    );
+    let ask = waiting();
+
+    // 4. Allow for the rest of the session: no more prompts.
+    bridge(json!({"action":"answer_ask","id":ask["id"],"decision":"allow","scope":"session"}));
+    assert_eq!(read(id)["result"]["content"][0]["text"], "note");
+    let id = send(
+        &mut input,
+        "tools/call",
+        json!({"name":"read_note","arguments":arguments}),
+    );
+    assert_eq!(read(id)["result"]["content"][0]["text"], "note");
+    assert_eq!(upstream_calls(), 4);
+    assert!(bridge(json!({"action":"pending_asks"}))
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // Every step is in the audit log, and the log still verifies.
+    let activity = bridge(json!({"action":"activity"})).to_string();
+    for kind in ["ask_created", "ask_answered", "ask_expired"] {
+        assert!(activity.contains(kind), "{kind}");
+    }
+    assert!(!activity.contains("supersecretvalue1234"));
+    assert_eq!(bridge(json!({"action":"verify_audit"}))["ok"], true);
     drop(input);
     assert!(gateway.wait().unwrap().success());
 }

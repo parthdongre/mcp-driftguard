@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const KINDS: [&str; 3] = ["path_prefix", "url_host", "max_calls"];
+const KINDS: [&str; 4] = ["path_prefix", "url_host", "max_calls", "ask"];
 const MAX_RULES: i64 = 500;
 
 /// A rule that denied a call.
@@ -57,7 +57,7 @@ pub(crate) fn set(db: &Connection, request: &Value) -> Result<Value> {
     if !KINDS.contains(&kind.as_str()) {
         return Err(ReviewError("Choose a supported rule type.").into());
     }
-    let arg = if kind == "max_calls" {
+    let arg = if kind == "max_calls" || kind == "ask" {
         String::new()
     } else {
         name("arg", 128)?
@@ -119,6 +119,7 @@ fn validate_config(kind: &str, config: &Value) -> Result<()> {
                 }
             }
         }
+        "ask" => {}
         _ => {
             let max = config["max"]
                 .as_i64()
@@ -170,6 +171,8 @@ pub(crate) fn check(
                 .iter()
                 .all(|leaf| url_allowed(leaf, &config)),
             "max_calls" => within_rate(db, server, tool, &config)?,
+            // Handled by the ask flow, which runs after these checks.
+            "ask" => true,
             // An unknown stored rule type is not silently ignored.
             _ => false,
         };

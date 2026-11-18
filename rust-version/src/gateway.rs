@@ -327,6 +327,7 @@ pub(crate) struct Gateway {
     model: Option<crate::decision_model::DecisionModel>,
     model_artifact: Option<String>,
     taint: std::sync::Arc<std::sync::Mutex<crate::taint::Taint>>,
+    allowed_this_session: BTreeSet<(String, String)>,
     codex_route: Option<String>,
     registered: bool,
 }
@@ -471,6 +472,78 @@ impl Gateway {
             .collect())
     }
 
+    /// Asks a person before a call that needs a decision. `None` means go on.
+    /// A refusal or silence is a denial, so waiting never grants access.
+    async fn ask_permission(
+        &mut self,
+        name: &str,
+        tool: &Value,
+        arguments: &Value,
+    ) -> Result<Option<&'static str>> {
+        // Only a call that would otherwise be authorized is worth a prompt.
+        let sha = ReviewStore::definition_sha(tool)?;
+        let approved = self.approved()?;
+        if !approved
+            .iter()
+            .any(|item| item["name"] == name && item == tool)
+        {
+            return Ok(None);
+        }
+        let Some(reason) = self.store.ask_needed(&self.source, name, tool)? else {
+            return Ok(None);
+        };
+        if self
+            .allowed_this_session
+            .contains(&(name.to_owned(), sha.clone()))
+        {
+            return Ok(None);
+        }
+        let id =
+            self.store
+                .begin_ask(&self.source, &self.session, name, tool, arguments, &reason)?;
+        let deadline = Instant::now() + Duration::from_secs(self.store.ask_timeout()?);
+        let verdict = loop {
+            match self.store.ask_state(id)? {
+                Some((state, scope)) if state != "pending" => break Some((state, scope)),
+                None => break None,
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                break None;
+            }
+            // Stay visible as a running gateway while waiting.
+            self.store.heartbeat(&self.source, &self.session)?;
+            time::sleep(Duration::from_millis(250)).await;
+        };
+        match verdict {
+            Some((state, scope)) if state == "allowed" => {
+                if scope.as_deref() == Some("session") {
+                    self.allowed_this_session.insert((name.to_owned(), sha));
+                }
+                Ok(None)
+            }
+            Some(_) => {
+                self.store.record_preflight_denial(
+                    &self.source,
+                    &self.session,
+                    name,
+                    "ask_denied",
+                )?;
+                Ok(Some("ask_denied"))
+            }
+            None => {
+                self.store.expire_ask(id, &self.source, name)?;
+                self.store.record_preflight_denial(
+                    &self.source,
+                    &self.session,
+                    name,
+                    "ask_expired",
+                )?;
+                Ok(Some("ask_expired"))
+            }
+        }
+    }
+
     async fn call(
         &mut self,
         name: &str,
@@ -524,6 +597,9 @@ impl Gateway {
                 "sensitive_value_reuse",
             )?;
             return Ok(Err("sensitive_value_reuse"));
+        }
+        if let Some(reason) = self.ask_permission(name, tool, arguments).await? {
+            return Ok(Err(reason));
         }
         self.upstream.verify()?;
         let output_mode = self.store.output_mode()?;
@@ -1035,6 +1111,7 @@ async fn connect_gateway(
         model,
         model_artifact,
         taint: std::sync::Arc::new(std::sync::Mutex::new(crate::taint::Taint::new())),
+        allowed_this_session: BTreeSet::new(),
         codex_route,
         registered,
     };

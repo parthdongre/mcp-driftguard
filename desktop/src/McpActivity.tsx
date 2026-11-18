@@ -13,6 +13,8 @@ const callReasons: Record<string, string> = {
   server_stopped: 'The server is stopped on managed routes.',
   input_contract: 'The tool arguments did not pass gateway validation.',
   output_policy: 'The result looked like instructions to the assistant and the workspace blocks such results.',
+  ask_denied: 'You declined this call when asked.',
+  ask_expired: 'No one answered the request in time, so the call was not made.',
   argument_policy: 'The call broke an argument rule, such as an allowed folder, host or call limit.',
   credential_in_request: 'The request contained credential material.',
   sensitive_value_reuse: 'An argument matched a sensitive value from this gateway session.',
