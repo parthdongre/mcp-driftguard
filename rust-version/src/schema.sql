@@ -126,3 +126,14 @@ CREATE TABLE IF NOT EXISTS ask_allowed(
 CREATE TABLE IF NOT EXISTS ask_settings(
     id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL, timeout_seconds INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS user_baselines(
+    server_id TEXT NOT NULL, tool_name TEXT NOT NULL, sha256 TEXT NOT NULL, definition TEXT NOT NULL,
+    approved_at TEXT NOT NULL, since_id INTEGER NOT NULL,
+    PRIMARY KEY(server_id, tool_name)
+);
+CREATE TABLE IF NOT EXISTS change_classes(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, server_id TEXT NOT NULL, tool_name TEXT NOT NULL,
+    revision INTEGER NOT NULL, sha256 TEXT NOT NULL, class TEXT NOT NULL, reason TEXT NOT NULL,
+    observed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS change_classes_tool ON change_classes(server_id, tool_name, id);

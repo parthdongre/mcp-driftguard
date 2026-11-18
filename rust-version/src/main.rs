@@ -2,6 +2,7 @@ mod adaptive;
 mod aggregate;
 mod asks;
 mod audit;
+mod capability;
 mod catalog;
 mod codex_catalog;
 mod codex_hosted;
@@ -83,6 +84,31 @@ fn run() -> Result<Value, Box<dyn std::error::Error>> {
                     return Err(review::ReviewError("Choose model set PATH or model clear.").into())
                 }
             }
+        }
+        if action == "explain-change" || action == "eval-changes" {
+            let read =
+                |path: Option<std::ffi::OsString>| -> Result<String, Box<dyn std::error::Error>> {
+                    let path =
+                        PathBuf::from(path.ok_or(review::ReviewError("Choose an input file."))?);
+                    let mut text = String::new();
+                    std::fs::File::open(&path)?
+                        .take(64 * 1024 * 1024)
+                        .read_to_string(&mut text)?;
+                    Ok(text)
+                };
+            if action == "eval-changes" {
+                let input = read(args.next())?;
+                if args.next().is_some() {
+                    return Err(review::ReviewError("Use eval-changes FILE.jsonl.").into());
+                }
+                return capability::evaluate(&input);
+            }
+            let old = input::parse(read(args.next())?.as_bytes())?;
+            let new = input::parse(read(args.next())?.as_bytes())?;
+            if args.next().is_some() {
+                return Err(review::ReviewError("Use explain-change OLD.json NEW.json.").into());
+            }
+            return Ok(capability::summarize(&old, &new).to_json());
         }
         if action != "scan-stdio" && action != "scan" {
             return Err(review::ReviewError("Unexpected command-line arguments.").into());
