@@ -18,6 +18,7 @@ mod https_service;
 mod input;
 mod managed_codex;
 mod oauth;
+mod outputs;
 mod policy;
 mod review;
 mod servers;

@@ -288,7 +288,7 @@ fn definition_text(value: &Value, out: &mut Vec<String>) {
     }
 }
 
-fn text_signals(definition: &Value) -> (bool, bool) {
+pub(crate) fn text_signals(definition: &Value) -> (bool, bool) {
     let mut override_controls = false;
     let mut credential_transfer = false;
     let mut fields = Vec::new();

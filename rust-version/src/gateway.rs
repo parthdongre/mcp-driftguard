@@ -526,6 +526,7 @@ impl Gateway {
             return Ok(Err("sensitive_value_reuse"));
         }
         self.upstream.verify()?;
+        let output_mode = self.store.output_mode()?;
         let permit = match self.store.authorize(
             &self.source,
             &self.session,
@@ -561,12 +562,47 @@ impl Gateway {
                 crate::contracts::check_result(result, tool.get("outputSchema"))
             });
         match result {
-            Ok(value) => {
+            Ok(mut value) => {
+                let mut flagged = None;
+                let mut blocked = false;
+                if output_mode != crate::outputs::Mode::Off {
+                    let finding = crate::outputs::screen(&mut value);
+                    if finding.any() {
+                        if finding.looks_like_instructions() {
+                            if output_mode == crate::outputs::Mode::Block {
+                                blocked = true;
+                            } else {
+                                crate::outputs::label(&mut value);
+                            }
+                        }
+                        flagged = Some(finding.signals());
+                    }
+                }
+                if blocked {
+                    permit.finish_with_reason(false, Some("output_policy"))?;
+                    if let Some(signals) = flagged {
+                        self.store.record_tool_event(
+                            "output_flagged",
+                            &self.source,
+                            name,
+                            json!({"signals":signals,"mode":output_mode.name()}),
+                        )?;
+                    }
+                    return Ok(Err("output_policy"));
+                }
                 let tool_error = value["isError"] == true;
                 permit.finish_with_reason(
                     !tool_error,
                     tool_error.then_some("upstream_reported_error"),
                 )?;
+                if let Some(signals) = flagged {
+                    self.store.record_tool_event(
+                        "output_flagged",
+                        &self.source,
+                        name,
+                        json!({"signals":signals,"mode":output_mode.name()}),
+                    )?;
+                }
                 if !tool_error {
                     if let Ok(mut taint) = self.taint.lock() {
                         taint.learn(&value);

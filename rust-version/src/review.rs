@@ -426,6 +426,29 @@ impl ReviewStore {
                 Ok(json!({"cleared":true}))
             }
             "verify_audit" => crate::audit::verify(&self.0, request),
+            "output_mode" => Ok(json!({"mode":self.output_mode()?.name()})),
+            "set_output_mode" => {
+                let mode = request["mode"]
+                    .as_str()
+                    .and_then(crate::outputs::Mode::parse)
+                    .ok_or(ReviewError("Choose off, label or block."))?;
+                let tx = self
+                    .0
+                    .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                tx.execute(
+                    "INSERT INTO output_policy VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET mode=excluded.mode",
+                    [mode.name()],
+                )?;
+                event(
+                    &tx,
+                    "output_mode_changed",
+                    "workspace",
+                    None,
+                    json!({"mode":mode.name()}),
+                )?;
+                tx.commit()?;
+                Ok(json!({"mode":mode.name()}))
+            }
             "overview" => self.overview(),
             "connection_graph" => self.connection_graph(),
             "list_tools" => self.list(request),
@@ -1571,6 +1594,35 @@ impl ReviewStore {
             name,
             id,
         })
+    }
+
+    pub fn output_mode(&self) -> Result<crate::outputs::Mode> {
+        let saved: Option<String> = self
+            .0
+            .query_row("SELECT mode FROM output_policy WHERE id=1", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(saved
+            .as_deref()
+            .and_then(crate::outputs::Mode::parse)
+            .unwrap_or_default())
+    }
+
+    /// Records an event about one tool, with details.
+    pub fn record_tool_event(
+        &mut self,
+        kind: &str,
+        source: &str,
+        tool: &str,
+        detail: Value,
+    ) -> Result<()> {
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        event(&tx, kind, source, Some(tool), detail)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Records a gateway-level event that has no tool or decision attached.
