@@ -2659,9 +2659,9 @@ mod tests {
         // own, but together they rewrite more than half the description.
         let steps = [
             "Read one kept note from the notes folder and return its text.",
-            "Read one stored note from the notes folder and give its text.",
-            "Read one stored entry from the notes folder and give its body.",
-            "Read any stored entry inside the notes folder then give its body.",
+            "Read one stored note from the notes folder and return its text.",
+            "Read one stored entry from the notes folder and return its body.",
+            "Read any stored entry inside the notes folder then return its body.",
         ];
         let versions: Vec<Value> = steps.iter().map(|text| note(text)).collect();
         assert!(
