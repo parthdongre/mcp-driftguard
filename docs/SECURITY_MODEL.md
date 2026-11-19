@@ -52,9 +52,9 @@ the class and reason, and the desktop app notifies the user.
 **Remaining risk.** The classifier reads operations, resources, hosts, hidden characters,
 orders to the assistant and schema structure from the definition. It does not understand
 every sentence. A short description edit that changes what a tool returns, accepts or when
-it acts, with no schema change, can be classed Wording only. On 176 real upstream changes
-with AI-assigned development labels, 12 of 107 labeled capability changes would have been
-approved this way ([evaluation](CHANGE_REVIEW_EVALUATION.md)). Users who need every change
+it acts, with no schema change, can be classed Wording only. On a held-out set of 94 real
+upstream changes with AI-assigned development labels, 3 of 42 labeled capability changes
+would have been approved this way ([evaluation](CHANGE_REVIEW_EVALUATION.md)). Users who need every change
 reviewed should choose **Require manual approval**.
 
 **Existing workspaces.** Approvals made before this mode existed have no `user_baselines`

@@ -71,7 +71,8 @@ you. The review panel shows **Since you approved it**, listing what was gained,
 lost or changed. Every automatic approval is logged with its reason and shown as
 a notification. The remaining risk: a short reworded description that changes
 behavior without changing the schema can be approved. On real upstream changes
-this happened for 12 of 107 labeled capability changes; see
+from tools not used to tune the classifier, this happened for 3 of 42
+labeled capability changes; see
 [the change review evaluation](../docs/CHANGE_REVIEW_EVALUATION.md). Choose
 **Require manual approval** to review every change. Tools approved before this
 mode existed need one more approval before it applies to them.

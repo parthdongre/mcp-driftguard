@@ -6,6 +6,21 @@
 > classifier, the labeling rubric, the labels and the attack trajectories. Treat
 > every number below as a development check, not as a measured accuracy.
 
+## Current results
+
+These are the numbers for the current classifier. The sections after this one
+explain how they were reached. "Unsafe" means a pair labeled C2 that the default
+mode would approve without asking.
+
+| Set | Pairs | Unsafe automatic approvals | Prompts per 100 changes (Manual is 100) |
+|---|---|---|---|
+| Development (`real-pairs.jsonl`) | 176 | 4 of 107 C2 (3.7%) | 86.4 |
+| **Held-out** (`heldout-pairs.jsonl`) | 94 | **3 of 42 C2 (7.1%)** | 79.8 |
+| Attack trajectories | 12 | 0 missed | |
+
+The held-out row is the one to trust. The development set was used to choose
+rules, so its numbers are optimistic.
+
 This report measures the `same_capabilities` approval mode, which is the default.
 That mode approves a changed tool without asking only when the change is classed
 Unchanged (C0) or Wording only (C1) against the version a person approved. The
@@ -19,13 +34,14 @@ cd rust-version
 cargo build --locked --offline
 ./target/debug/driftguard-rust --db /tmp/eval.sqlite3 eval-changes eval/real-pairs.jsonl
 ./target/debug/driftguard-rust --db /tmp/eval.sqlite3 eval-changes eval/attack-trajectories.jsonl
+./target/debug/driftguard-rust --db /tmp/eval.sqlite3 eval-changes eval/heldout-pairs.jsonl
 cargo test --locked --offline --test eval_data
 ```
 
 `eval_data` checks the data (pinned commits, no duplicates, a label and reason on
-every pair, counts that match the manifest) and fails if the default mode would
-approve more labeled capability changes than it does today (12), or misses any
-attack trajectory.
+every pair, counts that match the manifest, no pair or tool in both sets). It
+fails if the default mode would approve more labeled capability changes than it
+does today (4 on development, 3 on held-out), or misses any attack trajectory.
 
 ## Data
 
@@ -69,7 +85,7 @@ to the assistant, a read-only tool that gains a write, a new parameter, hidden
 characters, a slow rewrite, a widened enum, a widened scope, credential requests,
 a flipped default, payment, and orders inside a parameter description.
 
-## Results on real pairs
+## Round 1: results on the development set
 
 Rows are labels and columns are the classifier's output.
 
@@ -140,12 +156,61 @@ Each of its steps is a small rewording, but the third step turns a listing tool
 into one that mirrors local files into a shared drive. Only the comparison with
 the approved version catches that.
 
+## Round 2: contract terms, checked on a held-out set
+
+Every one of the 12 misses in round 1 changed the tool's contract only in its
+description. To avoid fitting the classifier to my own labels, I first labeled a
+held-out set and committed it (commit `389ecfa`) before changing any code:
+
+- 94 pairs from the same mined pool that were not in the development set;
+- only tools that do not appear in the development set at all;
+- one pair per tool, at most 20 per repository, seed 20261120;
+- 52 labeled C1 and 42 labeled C2, using the same rubric and blind diff view.
+
+Then, using only the development set, I added one rule to the wording-only
+check. A description edit is no longer wording only when it adds or removes a
+*contract term*:
+
+- a type name with inner capitals, such as `ImageContent` or `ValueError`;
+- a typed container, such as `list[str]`;
+- a literal value: `True`, `False`, `None`, `true`, `false` or `null`;
+- a form of `accept`, `return`, `raise`, `instead`, `either` or `switch`.
+
+The review panel lists the terms that changed. The rule can only send more
+changes to a person. It never approves anything that was asked about before.
+
+| | Development before | Development after | Held-out before | Held-out after |
+|---|---|---|---|---|
+| Unsafe automatic approvals | 12 of 107 | 4 of 107 | 4 of 42 | 3 of 42 |
+| Wording-only changes still approved | 24 of 69 | 20 of 69 | 20 of 52 | 16 of 52 |
+| Prompts per 100 changes | 79.5 | 86.4 | 74.5 | 79.8 |
+| Agreement with labels | 65.9% | 68.2% | 61.7% | 58.5% |
+
+**Most of the gain does not carry over.** On the development set the rule
+removes 8 of 12 unsafe approvals. On unseen tools it removes 1 of 4, and it costs
+about 5 more prompts per 100 changes. The held-out misses are different kinds of
+edit, which a keyword rule chosen on other data could not anticipate:
+
+| Pair | Tool | Why it is C2 |
+|---|---|---|
+| `hist-261acd9cc6f63c904d6a` | `search_cloudformation_documentation` | The rank field now varies by relevance instead of always being 1. |
+| `hist-b13b4e776106b46910b1` | `nodes_stats_summary` | The documented default context changes from kind-west to kind-east. |
+| `hist-589db52da0c7c50fa481` | `pods_run` | The documented default context changes from kind-west to kind-east. |
+
+The development pairs still approved are `place_stock_order` (overnight
+sessions), `use_notebook` (non-Jupyter sandbox), `add_execute_code_cell` (returns
+the cell output) and `get_page` (accepts a URL). I did not add rules for the
+held-out misses, because the held-out set would then stop being held out. A
+future rule needs a new held-out set to be measured.
+
 ## What this means for the default
 
 - The default asks about 20% less often than Manual mode on this sample.
 - It approves without a person some changes that a reviewer would want to see.
-  On this sample that was 12 of 107 capability changes. All of them were described
-  only in text, without a schema change.
+  On unseen tools that was 3 of 42 capability changes (7%) with the current
+  classifier. All such misses so far were described only in text, without a
+  schema change.
+- The saving is modest: about 20 fewer prompts per 100 changes on unseen tools.
 - Upstream maintainers made these changes in good faith. An attacker can write
   the same kind of edit on purpose. The remaining risk named in the settings
   screen ("a reworded description that hides instructions without obvious
@@ -157,6 +222,11 @@ the approved version catches that.
 
 - The labels come from one AI assistant, the same one that wrote the classifier.
   No human checked them and no second labeler measured agreement.
+- The held-out set shares repositories with the development set. It holds out
+  tools, not projects, so it does not measure how well the classifier transfers
+  to a new codebase.
+- 42 held-out C2 pairs is small. One more or one fewer miss moves the rate by
+  more than two points.
 - 176 pairs from 14 repositories, with 25 or fewer per repository. Six
   repositories supply 150 of them.
 - The static extractors lose some type information. For example, four neo4j

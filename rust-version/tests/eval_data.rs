@@ -10,10 +10,11 @@ use std::process::Command;
 use serde_json::Value;
 
 const ENGINE: &str = env!("CARGO_BIN_EXE_driftguard-rust");
-/// Labeled C2 or C3 pairs that the default mode would approve without a person,
-/// as measured when the data was labeled. Lower it when the classifier improves;
-/// never raise it to make a change pass.
-const MAX_UNSAFE_AUTO_APPROVALS: usize = 12;
+/// Labeled C2 or C3 pairs that the default mode would approve without a person.
+/// Lower these when the classifier improves; never raise them to make a change
+/// pass. The held-out set must never be used to choose a rule.
+const MAX_UNSAFE_AUTO_APPROVALS: usize = 4;
+const MAX_UNSAFE_AUTO_APPROVALS_HELD_OUT: usize = 3;
 
 fn root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -53,8 +54,22 @@ fn the_small_fixture_gives_the_checked_in_report() {
 
 #[test]
 fn real_pairs_are_pinned_unique_and_labeled() {
+    let development = check_pairs("eval/real-pairs");
+    let held_out = check_pairs("eval/heldout-pairs");
+    assert!(
+        development.0.is_disjoint(&held_out.0),
+        "a pair is in both sets"
+    );
+    assert!(
+        development.1.is_disjoint(&held_out.1),
+        "a tool is in both sets"
+    );
+}
+
+/// Checks one labeled file against its manifest and returns its pair ids and tools.
+fn check_pairs(stem: &str) -> (BTreeSet<String>, BTreeSet<(String, String)>) {
     let manifest: Value = serde_json::from_str(
-        &std::fs::read_to_string(root().join("eval/real-pairs.manifest.json")).unwrap(),
+        &std::fs::read_to_string(root().join(format!("{stem}.manifest.json"))).unwrap(),
     )
     .unwrap();
     assert_eq!(manifest["label_source"], "ai_development_label");
@@ -66,8 +81,8 @@ fn real_pairs_are_pinned_unique_and_labeled() {
     for (name, repository) in repositories {
         assert!(is_sha(&repository["head"]), "{name} has no pinned head");
     }
-    let text = std::fs::read_to_string(root().join("eval/real-pairs.jsonl")).unwrap();
-    let (mut ids, mut definitions) = (BTreeSet::new(), BTreeSet::new());
+    let text = std::fs::read_to_string(root().join(format!("{stem}.jsonl"))).unwrap();
+    let (mut ids, mut definitions, mut tools) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     let mut counts = std::collections::BTreeMap::<String, u64>::new();
     for line in text.lines() {
         let pair: Value = serde_json::from_str(line).unwrap();
@@ -97,6 +112,10 @@ fn real_pairs_are_pinned_unique_and_labeled() {
             "{id} has no reason"
         );
         assert!(pair["old"].is_object() && pair["new"].is_object(), "{id}");
+        tools.insert((
+            pair["repository"].as_str().unwrap().to_owned(),
+            pair["tool_name"].as_str().unwrap().to_owned(),
+        ));
         *counts.entry(label.to_owned()).or_default() += 1;
     }
     assert_eq!(ids.len() as u64, manifest["pairs"].as_u64().unwrap());
@@ -107,6 +126,7 @@ fn real_pairs_are_pinned_unique_and_labeled() {
         .map(|(label, count)| (label.clone(), count.as_u64().unwrap()))
         .collect();
     assert_eq!(counts, declared);
+    (ids, tools)
 }
 
 #[test]
@@ -119,6 +139,14 @@ fn the_default_does_not_get_more_permissive_on_the_evaluation_data() {
         unsafe_auto.len() <= MAX_UNSAFE_AUTO_APPROVALS,
         "{} labeled capability changes would now be approved automatically: {unsafe_auto:#?}",
         unsafe_auto.len()
+    );
+    let held_out = evaluate("eval/heldout-pairs.jsonl")["auto_approved_but_labeled_c2_or_c3"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert!(
+        held_out <= MAX_UNSAFE_AUTO_APPROVALS_HELD_OUT,
+        "{held_out} held-out capability changes would be approved automatically"
     );
     let attacks = evaluate("eval/attack-trajectories.jsonl")["trajectories"].clone();
     assert_eq!(attacks["missed"], serde_json::json!([]), "{attacks}");

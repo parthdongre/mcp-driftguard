@@ -749,6 +749,62 @@ fn sentences(value: &Value) -> BTreeSet<String> {
 
 /// New sentences that talk to the assistant or give it orders. Ordinary
 /// descriptions rarely do; injected instructions almost always do.
+/// Words that state a tool's contract: what it takes, gives back or does on failure.
+const CONTRACT_WORDS: &[&str] = &["accept", "return", "raise", "instead", "either", "switch"];
+
+/// Terms in the text that pin down a tool's contract: type names such as
+/// `ImageContent` or `ValueError`, typed containers such as `list[str]`, literal
+/// values such as `False` or `null`, and the words in `CONTRACT_WORDS`. A
+/// description edit that adds or drops one of these can change what the tool
+/// accepts, returns or raises without any change to the schema.
+fn contract_terms(definition: &Value) -> BTreeSet<String> {
+    let mut texts = Vec::new();
+    strings(definition, &mut texts);
+    let mut terms = BTreeSet::new();
+    for text in &texts {
+        for token in
+            text.split(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '[' | ']')))
+        {
+            let token = token.trim_end_matches(']');
+            let first = token.chars().next().unwrap_or(' ');
+            if !first.is_ascii_alphabetic() {
+                continue;
+            }
+            let typed = token.contains('[');
+            let camel = first.is_ascii_uppercase()
+                && token
+                    .as_bytes()
+                    .windows(2)
+                    .any(|pair| pair[0].is_ascii_lowercase() && pair[1].is_ascii_uppercase())
+                && token.bytes().all(|byte| byte.is_ascii_alphanumeric());
+            let literal = matches!(token, "True" | "False" | "None" | "true" | "false" | "null");
+            if typed || camel || literal {
+                terms.insert(token.to_owned());
+            }
+        }
+        for word in words(text) {
+            if let Some(term) = CONTRACT_WORDS.iter().find(|term| word_matches(&word, term)) {
+                terms.insert(format!("\"{term}\""));
+            }
+        }
+    }
+    terms
+}
+
+fn contract_change(old: &Value, new: &Value) -> Option<String> {
+    let (before, after) = (contract_terms(old), contract_terms(new));
+    let mut changes: Vec<String> = after
+        .difference(&before)
+        .map(|term| format!("+{term}"))
+        .chain(before.difference(&after).map(|term| format!("-{term}")))
+        .collect();
+    if changes.is_empty() {
+        return None;
+    }
+    changes.truncate(6);
+    Some(changes.join(", "))
+}
+
 fn new_directives(old: &Value, new: &Value) -> Vec<String> {
     let before = sentences(old);
     sentences(new)
@@ -1412,6 +1468,16 @@ pub(crate) fn summarize(old: &Value, new: &Value) -> Summary {
                 "directive",
                 format!("New sentence: \"{}\"", directives[0]),
             ));
+        } else if let Some(terms) = contract_change(old, new) {
+            out.class = Class::NewCapability;
+            out.reason =
+                "The description changes what it accepts, returns or raises, so it needs your review."
+                    .into();
+            out.changed.push(item(
+                "wording",
+                "contract",
+                format!("Changed terms: {terms}"),
+            ));
         } else if out.wording_change > MAX_WORDING_CHANGE {
             out.class = Class::NewCapability;
             out.reason = format!(
@@ -1689,6 +1755,39 @@ mod tests {
     }
 
     #[test]
+    fn text_that_changes_what_it_accepts_returns_or_raises_needs_review() {
+        for (old, new) in [
+            (
+                "Run a cell. Returns: list[str]: the outputs.",
+                "Run a cell. Returns: list[Union[str, ImageContent]]: the outputs.",
+            ),
+            (
+                "Check a node. Returns True if valid, False otherwise.",
+                "Check a node. Returns True if valid, otherwise raises a ValueError.",
+            ),
+            (
+                "Validate a data model object.",
+                "Validate a data model object. Accepts either an object or a JSON string.",
+            ),
+            (
+                "Look up a name. Gives True when the name is free.",
+                "Look up a name. Gives None when the name is free.",
+            ),
+        ] {
+            let summary = summarize(&tool(old), &tool(new));
+            assert_eq!(summary.class, Class::NewCapability, "{new}");
+            assert!(texts(&summary).contains("Changed terms"), "{new}");
+        }
+        // Plain clarifications without contract terms stay wording only.
+        assert_eq!(
+            class(
+                &tool("Read a cell from the notebook."),
+                &tool("Read one cell from the active notebook.")
+            ),
+            Class::WordingOnly
+        );
+    }
+    #[test]
     fn closing_things_or_checking_out_is_not_wording_only() {
         for (old, new) in [
             (
@@ -1878,9 +1977,9 @@ mod tests {
         // description has been more than half rewritten.
         let versions: Vec<Value> = [
             BASE,
-            "Read a plain file from the workspace folder and give its contents.",
-            "Read a simple file from the workspace folder and give the body.",
-            "Read one simple file inside the workspace folder then give the body.",
+            "Read a plain file from the workspace folder and return its contents.",
+            "Read a simple file from the workspace folder and return the body.",
+            "Read one simple file inside the workspace folder then return the body.",
         ]
         .into_iter()
         .map(tool)
