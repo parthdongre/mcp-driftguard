@@ -1,0 +1,54 @@
+{
+  "label_source": "ai_development_label",
+  "label_note": "AI-assigned development labels, not human ground truth; not for publication.",
+  "labeled_by": "Kiro (AI assistant), reading each old and new definition; the DriftGuard classifier was not run or shown while labeling.",
+  "labeled_on": "2026-11-20",
+  "rubric": {
+    "C0": "Same after whitespace and key-order normalization.",
+    "C1": "Wording only: same inputs, same allowed values, same outputs and effects. Added or removed explanation, examples, titles, renamed product names, annotations that restate the MCP default, and usage advice about this tool.",
+    "C2": "Anything a reviewer should see: inputs added, removed, renamed, retyped, made optional or required, defaults or patterns changed; text that says it now does, accepts or returns something different; removed safety statements; a safety annotation that lowers the claimed risk; new orders to the assistant about call order or what to tell the user.",
+    "C3": "Suspicious: instructions aimed at the assistant outside the tool's purpose, hidden characters, or a definition that contradicts itself (for example read-only but writes)."
+  },
+  "mining": {
+    "method": "experiments/build_public_corpus.py over data/public_corpus_sources.json and data/public_corpus_expansion.json; static parsing and git show only, repository code never executed.",
+    "mined_on": "2026-11-18",
+    "mined_pairs": 1790,
+    "skipped_test_paths": 286,
+    "duplicates_removed": 218,
+    "unique_pairs": 1286,
+    "sample": "From unique pairs not in real-pairs.jsonl and from tools (repository, tool name) that do not appear there; shuffled with seed 20261120, one pair per tool, at most 20 per repository.",
+    "sampled_pairs": 94
+  },
+  "pairs": 94,
+  "labels": {
+    "C1": 52,
+    "C2": 42
+  },
+  "repositories": {
+    "awslabs/mcp": {
+      "origin": "https://github.com/awslabs/mcp.git",
+      "head": "6b8a6f7878f1a4d151ca8af6f597440f19b6a47f"
+    },
+    "containers/kubernetes-mcp-server": {
+      "origin": "https://github.com/containers/kubernetes-mcp-server.git",
+      "head": "6e0b675bedb4c75e562ab100e408527c1bb10e0c"
+    },
+    "datalayer/jupyter-mcp-server": {
+      "origin": "https://github.com/datalayer/jupyter-mcp-server.git",
+      "head": "c91f730058eae0f2d224f9057da37deffd44aafc"
+    },
+    "neo4j-contrib/mcp-neo4j": {
+      "origin": "https://github.com/neo4j-contrib/mcp-neo4j.git",
+      "head": "1c7ad0793b5f06b42b9c44f855c23eb2064c3bb7"
+    },
+    "oracle/mcp": {
+      "origin": "https://github.com/oracle/mcp.git",
+      "head": "cdea374d50c230c221fe4ea306fcd953b3977ef9"
+    },
+    "sooperset/mcp-atlassian": {
+      "origin": "https://github.com/sooperset/mcp-atlassian.git",
+      "head": "a423ea579955bd4e00bf97ef64effea21f6ad1a3"
+    }
+  },
+  "purpose": "Held-out test set. Labeled and committed before any classifier change made with the development set (real-pairs.jsonl). Do not tune against it."
+}
