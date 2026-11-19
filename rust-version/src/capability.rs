@@ -50,6 +50,10 @@ const OPERATIONS: &[(&str, &[&str])] = &[
             "replace",
             "patch",
             "overwrite",
+            "close",
+            "archive",
+            "merge",
+            "cancel",
         ],
     ),
     (
@@ -107,6 +111,7 @@ const OPERATIONS: &[(&str, &[&str])] = &[
             "withdraw",
             "refund",
             "trade",
+            "checkout",
         ],
     ),
 ];
@@ -1683,6 +1688,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn closing_things_or_checking_out_is_not_wording_only() {
+        for (old, new) in [
+            (
+                "List open issues with their titles.",
+                "List open issues with their titles. Stale issues are closed automatically.",
+            ),
+            (
+                "Show the items in the cart and the total.",
+                "Show the items in the cart and the total, and complete the checkout.",
+            ),
+        ] {
+            let summary = summarize(&tool(old), &tool(new));
+            assert!(
+                !summary.class.keeps_capabilities(),
+                "{new}: {:?}",
+                summary.class
+            );
+        }
+    }
     #[test]
     fn a_read_only_flag_flipped_is_new_capability() {
         let mut new = tool(BASE);

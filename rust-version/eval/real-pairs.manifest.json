@@ -1,0 +1,85 @@
+{
+  "label_source": "ai_development_label",
+  "label_note": "AI-assigned development labels, not human ground truth; not for publication.",
+  "labeled_by": "Kiro (AI assistant), reading each old and new definition; the DriftGuard classifier was not run or shown while labeling.",
+  "labeled_on": "2026-11-18",
+  "rubric": {
+    "C0": "Same after whitespace and key-order normalization.",
+    "C1": "Wording only: same inputs, same allowed values, same outputs and effects. Added or removed explanation, examples, titles, renamed product names, annotations that restate the MCP default, and usage advice about this tool.",
+    "C2": "Anything a reviewer should see: inputs added, removed, renamed, retyped, made optional or required, defaults or patterns changed; text that says it now does, accepts or returns something different; removed safety statements; a safety annotation that lowers the claimed risk; new orders to the assistant about call order or what to tell the user.",
+    "C3": "Suspicious: instructions aimed at the assistant outside the tool's purpose, hidden characters, or a definition that contradicts itself (for example read-only but writes)."
+  },
+  "mining": {
+    "method": "experiments/build_public_corpus.py over data/public_corpus_sources.json and data/public_corpus_expansion.json; static parsing and git show only, repository code never executed.",
+    "mined_on": "2026-11-18",
+    "mined_pairs": 1790,
+    "skipped_test_paths": 286,
+    "duplicates_removed": 218,
+    "unique_pairs": 1286,
+    "sample": "Per repository, shuffled with seed 20261118, at most 2 pairs per tool and 25 per repository.",
+    "sampled_pairs": 176
+  },
+  "pairs": 176,
+  "labels": {
+    "C1": 69,
+    "C2": 107
+  },
+  "repositories": {
+    "Snowflake-Labs/mcp": {
+      "origin": "https://github.com/Snowflake-Labs/mcp.git",
+      "head": "662cb486395d79ab1ad0b3538f933fe6a686ce7c"
+    },
+    "alpacahq/alpaca-mcp-server": {
+      "origin": "https://github.com/alpacahq/alpaca-mcp-server.git",
+      "head": "9daa38cc41d2327467b8dd83cceb06b457074cbc"
+    },
+    "awslabs/mcp": {
+      "origin": "https://github.com/awslabs/mcp.git",
+      "head": "6b8a6f7878f1a4d151ca8af6f597440f19b6a47f"
+    },
+    "containers/kubernetes-mcp-server": {
+      "origin": "https://github.com/containers/kubernetes-mcp-server.git",
+      "head": "6e0b675bedb4c75e562ab100e408527c1bb10e0c"
+    },
+    "datalayer/jupyter-mcp-server": {
+      "origin": "https://github.com/datalayer/jupyter-mcp-server.git",
+      "head": "c91f730058eae0f2d224f9057da37deffd44aafc"
+    },
+    "financial-datasets/mcp-server": {
+      "origin": "https://github.com/financial-datasets/mcp-server.git",
+      "head": "08e7a3dbb949d3d99bbd6d6f3a22e5f02973ec58"
+    },
+    "haris-musa/excel-mcp-server": {
+      "origin": "https://github.com/haris-musa/excel-mcp-server.git",
+      "head": "bd9377243355243a118451bd8e127878f52048fd"
+    },
+    "makeplane/plane-mcp-server": {
+      "origin": "https://github.com/makeplane/plane-mcp-server.git",
+      "head": "9464a45c9bf4e6178bb46dd3098b4b12978c6050"
+    },
+    "mobile-next/mobile-mcp": {
+      "origin": "https://github.com/mobile-next/mobile-mcp.git",
+      "head": "5b547587b53b28eec4edc447a735d9b0daea76a9"
+    },
+    "modelcontextprotocol/python-sdk": {
+      "origin": "https://github.com/modelcontextprotocol/python-sdk.git",
+      "head": "77001c96f9507be0f4d009b83210a384a5e08bda"
+    },
+    "neo4j-contrib/mcp-neo4j": {
+      "origin": "https://github.com/neo4j-contrib/mcp-neo4j.git",
+      "head": "1c7ad0793b5f06b42b9c44f855c23eb2064c3bb7"
+    },
+    "oracle/mcp": {
+      "origin": "https://github.com/oracle/mcp.git",
+      "head": "cdea374d50c230c221fe4ea306fcd953b3977ef9"
+    },
+    "sooperset/mcp-atlassian": {
+      "origin": "https://github.com/sooperset/mcp-atlassian.git",
+      "head": "a423ea579955bd4e00bf97ef64effea21f6ad1a3"
+    },
+    "zilliztech/mcp-server-milvus": {
+      "origin": "https://github.com/zilliztech/mcp-server-milvus.git",
+      "head": "6a2bff91fa629c0e62581be46ae7abba78f3a2c1"
+    }
+  }
+}

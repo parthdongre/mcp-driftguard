@@ -60,6 +60,27 @@ on later catalog checks. Explicit blocks, denials, and quarantines take
 precedence. When a decision model is configured, it evaluates new versions
 of existing tools. You can also choose read-only, first-seen, or manual approval.
 
+The default for new workspaces is **Approve changes that keep the same
+capabilities** (`same_capabilities`). New tools always wait for you. When a tool
+you approved changes, DriftGuard compares it with the version you approved and
+keeps it approved only if the change is classed Unchanged or Wording only, the
+previous version is still approved, and no block, denial, quarantine or model
+override applies. Anything that adds or changes a capability, gives the assistant
+orders, adds hidden characters or rewrites most of the description waits for
+you. The review panel shows **Since you approved it**, listing what was gained,
+lost or changed. Every automatic approval is logged with its reason and shown as
+a notification. The remaining risk: a short reworded description that changes
+behavior without changing the schema can be approved. On real upstream changes
+this happened for 12 of 107 labeled capability changes; see
+[the change review evaluation](../docs/CHANGE_REVIEW_EVALUATION.md). Choose
+**Require manual approval** to review every change. Tools approved before this
+mode existed need one more approval before it applies to them.
+
+`driftguard-rust --db DB explain-change OLD.json NEW.json` prints the class
+and reasons for any two definitions. `driftguard-rust --db DB eval-changes
+FILE.jsonl` reports the classifier's results on labeled pairs and attack
+trajectories.
+
 **MCP connections → Gateway servers** registers a local stdio command or an
 HTTPS MCP endpoint in the shared SQLite workspace. Saving checks its tool
 catalog. The graph shows configured servers even before a harness attaches.

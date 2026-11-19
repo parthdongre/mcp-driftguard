@@ -23,9 +23,43 @@ An approval is a local record binding all of the following:
 The canonical semantic hash is separate. It normalizes presentation whitespace in actual
 tool/schema descriptions and titles, and order of schema `required`/`enum` arrays. It
 preserves data inside defaults, constants, examples, enum members and unknown extension
-fields. Consent always uses the **exact** hash, so a semantically equivalent edit still
-requires explicit review. This deliberately conservative initial policy avoids automatic
-acceptance based on an experimental classifier.
+fields. Consent always uses the **exact** hash. In Manual mode a semantically equivalent
+edit still requires explicit review. The Rust engine's default mode,
+`same_capabilities`, can approve some edits without a person; see
+[Same-capability approval](#same-capability-approval-the-default).
+
+## Same-capability approval (the default)
+
+New workspaces start in `same_capabilities` mode. It never approves a tool seen for the
+first time. When a tool a person approved changes, the engine compares the new version with
+the version the person approved (the `user_baselines` table), not with the previous
+version. Comparing with the approved version stops a series of small edits from adding up
+to a large change unnoticed. The change gets one of four classes: Unchanged, Wording only,
+New capability or Suspicious. The checks run from most to least severe, and anything
+uncertain becomes New capability.
+
+A changed version is approved without a person only when all of these hold:
+
+- a person explicitly approved an earlier version of this tool;
+- the change is Unchanged or Wording only against that version;
+- the previous version is still approved;
+- the adaptive assessment is clean, the definition is callable, and no model override,
+  quarantine, denial or block applies.
+
+Each such approval writes an `auto_approvals` row and a `tool_auto_approved` event with
+the class and reason, and the desktop app notifies the user.
+
+**Remaining risk.** The classifier reads operations, resources, hosts, hidden characters,
+orders to the assistant and schema structure from the definition. It does not understand
+every sentence. A short description edit that changes what a tool returns, accepts or when
+it acts, with no schema change, can be classed Wording only. On 176 real upstream changes
+with AI-assigned development labels, 12 of 107 labeled capability changes would have been
+approved this way ([evaluation](CHANGE_REVIEW_EVALUATION.md)). Users who need every change
+reviewed should choose **Require manual approval**.
+
+**Existing workspaces.** Approvals made before this mode existed have no `user_baselines`
+row, so the mode does nothing for those tools until the user approves each one once more.
+Until then their changes wait for review as before.
 
 A fingerprint is a binding supplied by a trusted host, not cryptographic remote server
 attestation. A server that keeps the same identity and definition can still change its

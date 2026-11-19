@@ -45,12 +45,16 @@ CONTROLLING TOOLS ON THE CODEX GATEWAY (Terminal; each asks for your password)
   sudo $M unblock SERVER TOOL        lift a block (you must approve the tool again)
   sudo $M add-https NAME URL         add a remote MCP server (its tools start unapproved)
 A tool you have not approved is hidden from Codex. That is deliberate.
+When a tool you approved later changes only its wording, it stays approved. Any new
+capability, such as a new parameter, website or ability to write, waits for you again.
+A reworded description can still slip through, so check "sudo $M tools" now and then.
 
 WHAT TO KNOW
 - While enforcement is on, Codex can use ONLY tools that go through DriftGuard.
   Codex's own apps and plugins are switched off. That is the point, but it will surprise you.
 - Blocks and approvals you make in the desktop app apply to the app's own workspace.
-  For the Codex gateway, use the commands in the checklist or ask the sender.
+  For the Codex gateway, use the commands under "CONTROLLING TOOLS ON THE CODEX GATEWAY"
+  above, or ask the sender.
 - This is an evaluation build. See "EVALUATION LICENSE.txt" and "Evaluation ends.txt".
 - Send back: your chip (Apple silicon or Intel), macOS version, which step failed, and the
   exact error text. Do not send passwords or Keychain output.
