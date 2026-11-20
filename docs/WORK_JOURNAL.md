@@ -20,6 +20,27 @@ paragraph, and commit it with the work it describes.
   the Rust-only direction.
 - Check a command's exit code, not only that its output matched a pattern.
 
+## 2026-11-20 (night, follow-up): Claude Code tool execution and recovery
+
+**Done**
+- Extended the Claude smoke with a local model-response fixture. The installed
+  Claude Code 2.1.78 client made a real MCP call through the disposable HTTPS
+  gateway and returned the fixture provider result to the local model endpoint.
+- Switched the fixture to manual review, applied a shared block, and verified that
+  fresh Claude sessions received no tool while blocked or awaiting reapproval.
+  Neither session added a call record. Exact-version reapproval restored the call.
+  Sentinel recorded two completed calls and the audit chain verified.
+- The existing trusted CA, wrong-credential and service-down cases also passed.
+  The test uses a disposable Claude configuration and a loopback model endpoint.
+
+**Checks:** live Claude Code smoke, fixture-only policy smoke, Python syntax and
+`git diff --check` passed.
+
+**Open:** effective exclusivity under the installed system policies, including
+rejection of an extra directly configured server. The Claude block test checks
+fresh-session tool discovery. Direct stale-call denial is covered by the real
+Codex smoke and gateway integration tests.
+
 ## 2026-11-20 (night, follow-up): repeatable real-client regressions
 
 **Done**

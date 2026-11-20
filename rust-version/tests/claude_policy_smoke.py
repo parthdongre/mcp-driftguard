@@ -211,6 +211,32 @@ if claude:
             assert not pilot_bundle.connected(routes["driftguard"]), "the private CA is needed"
             routes = pilot_bundle.claude_routes(Path(claude), config, extra_env=ca)
             assert pilot_bundle.connected(routes["driftguard"]), routes
+            from claude_client_fixture import run_client
+
+            def bridge(action, **fields):
+                reply = subprocess.run(
+                    [ENGINE, *database], input=json.dumps(dict(action=action, **fields)),
+                    capture_output=True, text=True, env=env, check=True, timeout=15,
+                )
+                return json.loads(reply.stdout)["data"]
+
+            run_client(Path(claude), config, entry, ca, expect_tool=True)
+            before = bridge("sentinel_calls")
+            assert len(before) == 1 and before[0]["state"] == "completed", before
+            route = {"server_id": before[0]["source"], "tool_name": "read_sample"}
+            bridge("set_approval_mode", mode="manual")
+            bridge("block_tool_all", **route)
+            run_client(Path(claude), config, entry, ca, expect_tool=False)
+            bridge("unblock_tool_all", **route)
+            run_client(Path(claude), config, entry, ca, expect_tool=False)
+            assert bridge("sentinel_calls") == before
+            version = bridge("review", **route)
+            bridge("approve", **route, expected_sha256=version["sha256"],
+                   expected_revision=version["revision"])
+            run_client(Path(claude), config, entry, ca, expect_tool=True)
+            calls = bridge("sentinel_calls")
+            assert len(calls) == 2 and calls[0]["state"] == "completed", calls
+            assert bridge("verify_audit")["ok"]
             (root / "token").write_text(secrets.token_urlsafe(32))
             routes = pilot_bundle.claude_routes(Path(claude), config, extra_env=ca)
             assert not pilot_bundle.connected(routes["driftguard"]), "a wrong credential is refused"
@@ -224,6 +250,6 @@ if claude:
             if gateway.poll() is None:
                 gateway.terminate()
                 gateway.wait(timeout=10)
-    print("Verified real Claude Code HTTPS connection, authentication, and service-down behavior.")
+    print("Verified real Claude Code HTTPS tool calls, block and reapproval, authentication and service-down behavior.")
 
 print("Verified Claude Code policy install, conflict refusal, edit protection and removal.")

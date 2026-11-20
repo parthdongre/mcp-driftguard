@@ -99,6 +99,9 @@ DRIFTGUARD_TEST_CLAUDE=/absolute/path/to/claude python3 rust-version/tests/claud
 Codex exercises tool invocation, server stop, shared blocking and reapproval.
 The fixture counts upstream calls and verifies the audit chain. Claude Code checks
 HTTPS discovery, certificate trust, credentials and loss of the fixture service.
+A local model-response fixture drives real Claude tool calls before blocking and
+after reapproval. Fresh Claude sessions see no tool after blocking or while it
+awaits reapproval. The test uses loopback model responses and a test API key.
 Verification of active system policy requires the installed-client acceptance
 checks below.
 
