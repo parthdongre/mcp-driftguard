@@ -50,6 +50,13 @@ audited screen; desktop shell 19 tests pass; all 5 installer tests pass. The rou
 trip fails when the installer's server name is changed and when its transport type
 is changed, and passes on the real installer.
 
+**DMG:** rebuilt from the commit with the round-trip test, so it now contains the
+lock retry, the offline-gateway label, the paired definition view and the stricter
+enforcement status. It passed the image, signature and Intel plus Apple silicon
+checks, its engine answers `enforcement_status`, and its setup tool lists
+`enable-claude`. The Desktop copy's checksum starts `de53ced1`. The previous copy is
+at `/tmp/MCP-DriftGuard-Evaluation.v3.dmg`. Not tested: an install on a real Mac.
+
 **Not rechecked here:** the 100,000-call stress figures and the three-run lock-retry
 comparison are Codex's reported results. I did not repeat them. The native keyboard
 review of the packaged app is Codex's observation, not repeated here.
