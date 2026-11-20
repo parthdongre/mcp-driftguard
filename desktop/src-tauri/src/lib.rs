@@ -38,6 +38,7 @@ const ACTIONS: &[&str] = &[
     "approval_mode",
     "set_approval_mode",
     "adaptive_quarantine",
+    "enforcement_status",
     "set_adaptive_quarantine",
     "route_codex_mcps",
     "restore_codex_mcps",
@@ -132,6 +133,7 @@ fn validate_request(request: &Value) -> Result<Vec<u8>, String> {
         | "monitoring_settings"
         | "approval_mode"
         | "adaptive_quarantine"
+        | "enforcement_status"
         | "route_codex_mcps"
         | "restore_codex_mcps"
         | "sentinel_clear"

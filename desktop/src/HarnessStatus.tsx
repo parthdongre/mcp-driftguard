@@ -1,6 +1,7 @@
-import { useMemo } from 'react';
-import { appStatusLabel, appStatuses, type AppState } from './harness-status';
-import type { GraphRoute } from './types';
+import { useEffect, useMemo, useState } from 'react';
+import { request } from './bridge';
+import { appStatusLabel, appStatuses, enforcedApps, GATEWAY_COMMANDS, type AppState } from './harness-status';
+import type { EnforcementStatus, GraphRoute } from './types';
 
 const tone: Record<AppState, string> = {
   routed: 'positive',
@@ -11,6 +12,17 @@ const tone: Record<AppState, string> = {
 
 export function HarnessStatus({ routes, onSetup }: { routes: GraphRoute[] | null; onSetup: () => void }) {
   const apps = useMemo(() => appStatuses(routes ?? []), [routes]);
+  const [enforcement, setEnforcement] = useState<EnforcementStatus | null>(null);
+  useEffect(() => {
+    let current = true;
+    // A missing policy, or a bridge that cannot answer, simply hides this section.
+    void request<EnforcementStatus>({ action: 'enforcement_status' }).then(
+      status => { if (current) setEnforcement(status); },
+      () => { if (current) setEnforcement(null); },
+    );
+    return () => { current = false; };
+  }, []);
+  const enforced = enforcedApps(enforcement);
   return (
     <section className="panel harness-status" aria-labelledby="harness-status-heading">
       <div className="section-heading">
@@ -34,6 +46,20 @@ export function HarnessStatus({ routes, onSetup }: { routes: GraphRoute[] | null
         Routed means this app's configured servers send calls through DriftGuard. A server the app still
         configures directly, outside DriftGuard, is not checked.
       </p>
+      {enforced.length ? (
+        <div className="enforcement-note" role="region" aria-label="System enforcement">
+          <h3>System enforcement</h3>
+          <p>
+            <strong>{enforced.join(' and ')}</strong> {enforced.length === 1 ? 'is' : 'are'} restricted by a system policy to the
+            DriftGuard gateway service, which keeps its own approvals.
+          </p>
+          <p className="small muted">
+            Approving or blocking a tool in this app does not change what {enforced.join(' and ')} can use.
+            To change it, run <code>sudo {GATEWAY_COMMANDS} approve SERVER TOOL</code> or
+            {' '}<code>sudo {GATEWAY_COMMANDS} block SERVER TOOL</code> in Terminal.
+          </p>
+        </div>
+      ) : null}
     </section>
   );
 }

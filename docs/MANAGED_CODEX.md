@@ -65,6 +65,14 @@ Code files, `disable` removes both client policies, and full removal takes the
 Claude Code files out before the service. Removal refuses to delete a file that
 was edited after setup wrote it.
 
+**Approvals are separate from the desktop app.** The managed gateway runs as its
+own service account with its own database, which the app cannot read. Approving
+or blocking a tool in the app changes only the app's workspace. For Codex and
+Claude Code, use `sudo /Library/DriftGuard/manager/driftguard-setup approve
+SERVER TOOL` or `block SERVER TOOL`. The Overview screen shows a "System
+enforcement" note, read from the two policy files, whenever either client is
+restricted to the gateway. The app does not run administrator commands itself.
+
 What this does not cover: the connectors that the Claude desktop app delivers
 in-process to its own Code sessions (Anthropic documents that no MCP setting
 reaches them), and Claude Code's built-in tools such as Bash and WebFetch,

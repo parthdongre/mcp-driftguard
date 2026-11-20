@@ -1,4 +1,4 @@
-import type { GraphRoute } from './types';
+import type { EnforcementStatus, GraphRoute } from './types';
 
 // Routed: this app's gateway route is running, so its tool calls pass through DriftGuard.
 // Paused: the user stopped the server on a route.
@@ -47,3 +47,13 @@ export function appStatuses(routes: GraphRoute[]): AppStatus[] {
     .map(entry => entry.status)
     .sort((a, b) => a.label.localeCompare(b.label));
 }
+
+// Names of the apps a system policy restricts to the DriftGuard gateway.
+export function enforcedApps(status: EnforcementStatus | null): string[] {
+  if (!status) return [];
+  return [
+    status.codex?.installed ? 'Codex' : null,
+    status.claude_code?.installed ? 'Claude Code' : null,
+  ].filter((name): name is string => name !== null);
+}
+export const GATEWAY_COMMANDS = '/Library/DriftGuard/manager/driftguard-setup';

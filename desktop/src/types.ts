@@ -95,7 +95,7 @@ export interface Workspace {
 }
 export type BridgeAction = 'live_connect' | 'live_status' | 'live_verify' | 'live_disconnect' | 'live_run_codex' | 'live_cancel_codex' | 'host_catalog_import' | 'host_catalog_list' | 'harness_scan' | 'harness_fetch' | 'store_http_credential' | 'remove_http_credential' | 'runtime_info' | 'overview' | 'list_tools' | 'review' | 'history' | 'activity' |
   'gateway_servers' | 'register_codex_hosted' | 'launch_gateway_only_codex' | 'save_gateway_server' | 'remove_gateway_server' | 'link_gateway_server_codex' | 'link_gateway_server' | 'check_gateway_server' | 'gateway_policy_preview' | 'codex_mcp_sign_in' |
-  'approval_mode' | 'set_approval_mode' | 'adaptive_quarantine' | 'set_adaptive_quarantine' | 'route_codex_mcps' | 'restore_codex_mcps' |
+  'approval_mode' | 'set_approval_mode' | 'adaptive_quarantine' | 'enforcement_status' | 'set_adaptive_quarantine' | 'route_codex_mcps' | 'restore_codex_mcps' |
   'connection_graph' | 'mcp_activity' | 'monitoring_settings' | 'set_monitoring_settings' | 'sync_harness_catalogs' | 'harness_helpers' | 'tool_activity' | 'definition_alerts' | 'dismiss_definition_alerts' |
   'sentinel_calls' | 'sentinel_evidence' | 'sentinel_stop' | 'sentinel_resume' | 'sentinel_clear' |
   'import_definitions' | 'approve' | 'deny' | 'quarantine' | 'release_quarantine' | 'block_tool' | 'unblock_tool' |
@@ -171,3 +171,7 @@ export interface McpActivityEvent extends Omit<AuditEvent, 'tool_name'> {
 }
 
 export type ApprovalMode = 'manual' | 'same_capabilities' | 'read_only' | 'all_first_seen' | 'all_eligible';
+
+export interface PolicyState { installed: boolean; url: string | null }
+/** What the system policy files say. It does not prove the gateway is running. */
+export interface EnforcementStatus { codex: PolicyState; claude_code: PolicyState; approvals: string }

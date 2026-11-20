@@ -103,6 +103,26 @@ async function checkRustConnection(engine) {
     await tab.getByRole('button', { name: 'notes · Codex', exact: true }).waitFor();
     assert.equal((await bridge({ action: 'live_status' })).data.clients, 0);
     check('The Rust desktop discovers existing MCPs at startup without a client session', true);
+    // The system policy files live outside the user's folders. The engine reads them from
+    // <home>/system when DRIFTGUARD_HARNESS_HOME isolates a test. Without them the note is hidden.
+    await tab.getByRole('button', { name: 'Overview', exact: true }).click();
+    await tab.getByRole('heading', { name: 'AI apps', exact: true }).waitFor();
+    assert.equal(await tab.getByRole('region', { name: 'System enforcement' }).count(), 0);
+    const policyUrl = 'https://127.0.0.1:8443/mcp';
+    await mkdir(resolve(home, 'system/etc/codex'), { recursive: true });
+    await mkdir(resolve(home, 'system/Library/Application Support/ClaudeCode'), { recursive: true });
+    await writeFile(resolve(home, 'system/etc/codex/requirements.toml'),
+      `[mcp_servers.driftguard.identity]\nurl = "${policyUrl}"\n`);
+    await writeFile(resolve(home, 'system/Library/Application Support/ClaudeCode/managed-mcp.json'),
+      JSON.stringify({ mcpServers: { driftguard: { type: 'http', url: policyUrl } } }));
+    await tab.reload();
+    await tab.getByRole('button', { name: 'Overview', exact: true }).click();
+    const enforcement = tab.getByRole('region', { name: 'System enforcement' });
+    await enforcement.waitFor();
+    assert.match(await enforcement.innerText(), /Codex and Claude Code are restricted by a system policy/);
+    assert.match(await enforcement.innerText(), /does not change what Codex and Claude Code can use/);
+    await auditAccessibility('Overview with system enforcement note', tab);
+    check('The desktop says system-enforced apps keep their own gateway approvals', true);
     await tab.getByRole('button', { name: 'MCP connections', exact: true }).click();
     await tab.getByRole('heading', { name: 'Harness helpers', exact: true }).waitFor();
     const skillDirectory = resolve(home, '.agents/skills/fixture-review');

@@ -144,6 +144,7 @@ fn bridge(path: &Path, request: &Value) -> Result<Value, Box<dyn std::error::Err
         }
         "managed_codex_install_policy" => return Ok(managed_codex::install_policy(request)?),
         "managed_codex_policy" => return Ok(managed_codex::policy(&request["url"])?),
+        "enforcement_status" => return Ok(managed_codex::enforcement_status()?),
         "register_codex_hosted" => return servers::register_codex_hosted(&absolute(path)?),
         "gateway_servers" => return servers::list(&absolute(path)?),
         "save_gateway_server" => return servers::save(&absolute(path)?, request),

@@ -42,3 +42,13 @@ test('labels stay in plain language', () => {
   assert.equal(status.appStatusLabel('routed'), 'Routed');
   assert.equal(status.appStatusLabel('monitored'), 'Monitored only');
 });
+test('only apps whose system policy is installed are named as enforced', () => {
+  const state = (installed) => ({ installed, url: installed ? 'https://127.0.0.1:8443/mcp' : null });
+  assert.deepEqual(status.enforcedApps(null), []);
+  assert.deepEqual(status.enforcedApps({ codex: state(false), claude_code: state(false), approvals: '' }), []);
+  assert.deepEqual(status.enforcedApps({ codex: state(true), claude_code: state(false), approvals: '' }), ['Codex']);
+  assert.deepEqual(status.enforcedApps({ codex: state(false), claude_code: state(true), approvals: '' }), ['Claude Code']);
+  assert.deepEqual(status.enforcedApps({ codex: state(true), claude_code: state(true), approvals: '' }), ['Codex', 'Claude Code']);
+  // An older engine that does not know this action, or a partial reply, must not throw.
+  assert.deepEqual(status.enforcedApps({ approvals: '' }), []);
+});

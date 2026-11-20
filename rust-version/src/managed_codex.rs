@@ -83,6 +83,62 @@ pub fn install_policy(request: &Value) -> Result<Value, ReviewError> {
     }))
 }
 
+/// Whether the system policy that puts Codex and Claude Code behind the managed gateway is
+/// installed. Reads only the two policy files, which any user can already read, and
+/// never the gateway's own database. Reports what the files say, not that the gateway
+/// is running or that a client honors them.
+pub fn enforcement_status() -> Result<Value, ReviewError> {
+    let (home, isolated) = crate::harness::home()
+        .map_err(|_| ReviewError("Could not locate the user home directory."))?;
+    // Tests point DRIFTGUARD_HARNESS_HOME at a folder, and the "system" files live inside it.
+    let root = |path: &str| {
+        if isolated {
+            home.join("system").join(path.trim_start_matches('/'))
+        } else {
+            std::path::PathBuf::from(path)
+        }
+    };
+    Ok(json!({
+        "codex": codex_status(&root("/etc/codex/requirements.toml")),
+        "claude_code": claude_status(&root("/Library/Application Support/ClaudeCode/managed-mcp.json")),
+        "approvals": "Approvals for the managed gateway are kept by its service. This app's approvals do not change them.",
+    }))
+}
+
+fn read_policy(path: &std::path::Path) -> Option<String> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > 512 * 1024 {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+fn codex_status(path: &std::path::Path) -> Value {
+    let url = read_policy(path)
+        .and_then(|text| text.parse::<DocumentMut>().ok())
+        .and_then(|document| {
+            document
+                .get("mcp_servers")?
+                .get("driftguard")?
+                .get("identity")?
+                .get("url")?
+                .as_str()
+                .map(str::to_owned)
+        });
+    json!({"installed": url.is_some(), "url": url})
+}
+
+fn claude_status(path: &std::path::Path) -> Value {
+    let url = read_policy(path)
+        .and_then(|text| crate::input::parse(text.as_bytes()).ok())
+        .and_then(|value| {
+            value["mcpServers"]["driftguard"]["url"]
+                .as_str()
+                .map(str::to_owned)
+        });
+    json!({"installed": url.is_some(), "url": url})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,6 +174,50 @@ mod tests {
             "https://gateway.example.test/mcp#fragment",
         ] {
             assert!(policy(&json!(invalid)).is_err());
+        }
+    }
+    #[test]
+    fn enforcement_status_reads_only_what_the_policy_files_say() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex = dir.path().join("requirements.toml");
+        let claude = dir.path().join("managed-mcp.json");
+        assert_eq!(codex_status(&codex), json!({"installed":false,"url":null}));
+        assert_eq!(
+            claude_status(&claude),
+            json!({"installed":false,"url":null})
+        );
+        let url = "https://127.0.0.1:8443/mcp";
+        let generated = policy(&json!(url)).unwrap();
+        std::fs::write(&codex, generated["requirements_toml"].as_str().unwrap()).unwrap();
+        std::fs::write(
+            &claude,
+            json!({"mcpServers":{"driftguard":{"type":"http","url":url}}}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(codex_status(&codex), json!({"installed":true,"url":url}));
+        assert_eq!(claude_status(&claude), json!({"installed":true,"url":url}));
+        // Someone else's policy is not DriftGuard's, and unreadable files are "not installed".
+        std::fs::write(
+            &codex,
+            "[mcp_servers.other.identity]\nurl = \"https://x.test/mcp\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &claude,
+            r#"{"mcpServers":{"other":{"url":"https://x.test/mcp"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(codex_status(&codex)["installed"], false);
+        assert_eq!(claude_status(&claude)["installed"], false);
+        std::fs::write(&claude, "not json").unwrap();
+        assert_eq!(claude_status(&claude)["installed"], false);
+        std::fs::write(&codex, vec![b'#'; 600 * 1024]).unwrap();
+        assert_eq!(codex_status(&codex)["installed"], false);
+        let link = dir.path().join("link.toml");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&codex, &link).unwrap();
+            assert!(read_policy(&link).is_none());
         }
     }
 }
