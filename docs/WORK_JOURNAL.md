@@ -64,6 +64,40 @@ review of the packaged app is Codex's observation, not repeated here.
 **Open:** VoiceOver review, Windows and Linux renderer checks, the reviewer study,
 a decision on a Rune renderer, and a real-Mac install of the enforcement policy.
 
+## 2026-11-20 (evening, audit): UI/UX and MCP blocking workflow
+
+**Done**
+- Reran real Rust gateway blocking tests, including manual and adaptive shared
+  blocks across two concurrent client routes. Provider-counter assertions confirm
+  denied attempts add no upstream invocations. Server stop/resume, asks, contract
+  checks, output screening and transport recovery pass in their existing suites.
+- Extended the browser flow to assert exact block and post-unblock denial reasons,
+  reapprove through the UI, and verify successful dispatch after reapproval.
+- Captured and inspected six fresh screenshots. Report, accepted screenshots,
+  browser results and the blocking summary are in
+  `docs/audit/uiux-blocking-2026-11-20/`.
+- Read-only checks report both system policies absent on this Mac, confirmed by
+  filesystem checks. Whole-client enforcement is still an installed-policy test.
+- Identified collapsed first-review evidence and technical/duplicated route labels
+  as usability improvements. Recorded service-connected approval/block controls,
+  native accessibility/platform acceptance and release/research gates as remaining work.
+
+**Commits:** this audit and its test additions are in the local checkpoint
+containing this entry; see `git log -- docs/WORK_JOURNAL.md`.
+
+**Checks:** all 136 Rust unit tests, all integration targets, 50 frontend unit
+checks, the production UI build and all 51 browser checks pass. Automated browser
+accessibility checks report zero violations. No production code changed.
+
+**Experiment:** the first expanded browser test stalled after reusing RPC IDs
+from earlier permission tests. Stopped only its known fixture processes, assigned
+unique IDs, added a bounded response deadline and reran successfully.
+
+**Open:** real installed Codex/Claude Code blocking and service-down verification,
+service-aware desktop controls, clearer review evidence/scope, VoiceOver and native
+cross-platform tests, signing/update trust and independent research evaluation.
+This review used the browser frontend, real isolated gateways and synthetic tools.
+
 ## 2026-11-20 (evening, follow-up): native keyboard review and offline status
 
 **Done**

@@ -144,7 +144,11 @@ async function checkRustConnection(engine) {
       gateway.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
       if (!message.id) return;
       for (;;) {
-        const next = await lines.next();
+        let timer;
+        const next = await Promise.race([
+          lines.next(),
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Fixture gateway did not answer RPC ${message.id} within 30 seconds`)), 30000); }),
+        ]).finally(() => clearTimeout(timer));
         assert.ok(!next.done, 'Gateway must stay open until disconnect');
         const reply = JSON.parse(next.value);
         if (reply.id === message.id) return reply;
@@ -157,9 +161,11 @@ async function checkRustConnection(engine) {
     await tab.getByRole('button', { name: 'read_sample · gateway:codex:driftguard-sample', exact: true }).click();
     await tab.getByRole('heading', { name: 'read_sample', exact: true }).waitFor();
     await tab.getByText('Initial baseline', { exact: true }).waitFor();
+    await tab.screenshot({ path: fileURLToPath(new URL('blocking-01-pending.png', output)) });
     await tab.getByRole('button', { name: 'Approve version', exact: true }).click();
     await tab.getByRole('button', { name: 'Approve reviewed version', exact: true }).click();
     await tab.getByText('Decision saved: Approved.').waitFor();
+    await tab.screenshot({ path: fileURLToPath(new URL('blocking-02-approved.png', output)) });
     await tab.getByRole('button', { name: 'Settings', exact: true }).click();
     await tab.getByText('MCP monitoring and graph', { exact: true }).click();
     await tab.getByRole('spinbutton', { name: 'Recently used gateway check interval (seconds)' }).fill('5');
@@ -285,6 +291,7 @@ async function checkRustConnection(engine) {
     check('Sentinel compares retained definitions side by side and stacks them in a narrow window', true);
     await auditAccessibility('sentinel-time-machine', tab);
     await tab.screenshot({ path: fileURLToPath(new URL('sentinel-time-machine.png', output)), fullPage: true });
+    await recorder.screenshot({ path: fileURLToPath(new URL('blocking-06-server-stopped.png', output)) });
     await tab.getByRole('button', { name: 'Resume managed server', exact: true }).click();
     await tab.getByRole('button', { name: 'Resume server', exact: true }).click();
     await tab.getByRole('button', { name: 'Stop managed server', exact: true }).waitFor();
@@ -361,7 +368,8 @@ async function checkRustConnection(engine) {
     await tab.getByRole('button', { name: 'Block across harnesses', exact: true }).click();
     await tab.getByRole('button', { name: 'Unblock all harnesses', exact: true }).waitFor();
     assert.deepEqual((await exchange({ id: 4, method: 'tools/list' })).result.tools, []);
-    assert.ok((await exchange({ id: 5, method: 'tools/call', params: { name: 'read_sample', arguments: {} } })).error);
+    assert.equal((await exchange({ id: 5, method: 'tools/call', params: { name: 'read_sample', arguments: {} } })).error.data.reason, 'tool_blocked');
+    await tab.screenshot({ path: fileURLToPath(new URL('blocking-03-blocked.png', output)) });
     await tab.getByRole('button', { name: 'MCP graph', exact: true }).click();
     await tab.getByRole('button', { name: 'read_sample · driftguard-sample · Blocked', exact: true }).click();
     await tab.getByRole('heading', { name: 'read_sample', exact: true }).waitFor();
@@ -392,6 +400,15 @@ async function checkRustConnection(engine) {
     await tab.getByRole('button', { name: 'Unblock all harnesses', exact: true }).click();
     await tab.getByText('Tool unblocked. Review its current version.').waitFor();
     assert.deepEqual((await exchange({ id: 6, method: 'tools/list' })).result.tools, []);
+    assert.equal((await exchange({ id: 140, method: 'tools/call', params: { name: 'read_sample', arguments: {} } })).error.data.reason, 'version_not_approved');
+    await tab.screenshot({ path: fileURLToPath(new URL('blocking-04-unblocked-pending.png', output)) });
+    await tab.getByRole('button', { name: 'Approve version', exact: true }).click();
+    await tab.getByRole('button', { name: 'Approve reviewed version', exact: true }).click();
+    await tab.getByText('Decision saved: Approved.').waitFor();
+    assert.equal((await exchange({ id: 141, method: 'tools/call', params: { name: 'read_sample', arguments: {} } })).result.content[0].text, 'DriftGuard live integration check\n');
+    await tab.screenshot({ path: fileURLToPath(new URL('blocking-05-reapproved.png', output)) });
+    check('A tool block denies direct calls, and unblocking requires a fresh review before successful dispatch', true);
+
     await tab.getByRole('button', { name: 'MCP connections', exact: true }).click();
     await auditAccessibility('rust-harness-setup', tab);
     await tab.getByRole('button', { name: 'Disconnect Codex', exact: true }).click();

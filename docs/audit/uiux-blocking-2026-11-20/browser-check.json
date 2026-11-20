@@ -1,0 +1,134 @@
+{
+  "passed": true,
+  "checks": [
+    "Browser preview explicitly has no protected connections",
+    "Guided fixture is explicitly isolated",
+    "Reviewable benign fixture allows review",
+    "Approval requires an explicit exact-version confirmation",
+    "Escape closes modal",
+    "Quarantined exact version cannot be approved",
+    "Releasing quarantine returns the tool to review",
+    "Temporal evidence chart renders actual recorded metrics",
+    "Version history stays in Security review with the same selected tool",
+    "Capability filter selects matching tools from the catalog",
+    "Clear filters restores the catalog and its source groups",
+    "Model hints are absent from annotation UI",
+    "Annotation session survives navigation",
+    "Annotation export preserves candidate and explicit label",
+    "Annotation download contains the reviewed session record",
+    "Minimum-width layout has no document overflow",
+    "Connections open directly to coding harnesses",
+    "Browser preview explains why client configuration requires desktop",
+    "Hosted apps and manual setup controls are absent",
+    "Detected Codex and all supported client names render automatically",
+    "Connect starts a shared gateway and writes Codex TOML without extra input",
+    "The managed TOML contains the fixed Filesystem connection",
+    "Approval triggers an actual official Filesystem read without a second button",
+    "Gateway calls appear automatically in Security activity",
+    "Disconnect removes the managed entry and stops the gateway",
+    "700 tools keep the catalog and review panes aligned",
+    "Scrolling the catalog does not move the review pane or page",
+    "Source filter narrows the catalog to one MCP server",
+    "Catalog search combines source and tool name",
+    "A persisted description change appears in history without a notification",
+    "Real-data review has no runtime errors",
+    "The Rust desktop discovers existing MCPs at startup without a client session",
+    "The desktop says system-enforced apps keep their own gateway approvals",
+    "Rust desktop records helper changes and surfaces them without revealing file contents",
+    "The desktop sets call-time asks, result screening, argument rules and checks the audit chain",
+    "The desktop controls quarantine and cross-harness blocks independently",
+    "A live tool call highlights its graph route and the active gateway rereads the saved check interval",
+    "The MCP activity log keeps policy outcomes visible when successful checks are hidden",
+    "Sentinel compares retained definitions side by side and stacks them in a narrow window",
+    "Sentinel stops real gateway calls, records the cause, and restores eligible tools",
+    "A call that needs a decision is held, shown to the user, and denied when refused, closed or ignored",
+    "Security review explains what a changed tool gained since its approved version",
+    "A tool block denies direct calls, and unblocking requires a fresh review before successful dispatch",
+    "The Rust graph searches a 350-tool catalog and exposes every tool without pagination",
+    "Codex connector groups are named and link to their original tool in connections, review, and graph",
+    "Graph startup and engine check preferences persist across app reloads",
+    "Rust graph links blocked tools to exact-route activity and version history",
+    "Rust harness UI configures, approves, blocks, unblocks, and disconnects a live MCP session",
+    "No browser runtime errors",
+    "No remote requests made",
+    "No automated WCAG A/AA violations in sampled screens"
+  ],
+  "errors": [],
+  "accessibility": [
+    {
+      "name": "security-review-light",
+      "violations": []
+    },
+    {
+      "name": "tool-evolution-light",
+      "violations": []
+    },
+    {
+      "name": "annotation-export-dialog",
+      "violations": []
+    },
+    {
+      "name": "settings-dark",
+      "violations": []
+    },
+    {
+      "name": "overview-narrow-light",
+      "violations": []
+    },
+    {
+      "name": "connection-setup",
+      "violations": []
+    },
+    {
+      "name": "managed-harness-setup",
+      "violations": []
+    },
+    {
+      "name": "Overview with system enforcement note",
+      "violations": []
+    },
+    {
+      "name": "mcp-monitoring-settings",
+      "violations": []
+    },
+    {
+      "name": "call-protection-settings",
+      "violations": []
+    },
+    {
+      "name": "sentinel-definition-comparison-narrow",
+      "violations": []
+    },
+    {
+      "name": "sentinel-time-machine",
+      "violations": []
+    },
+    {
+      "name": "permission-prompt",
+      "violations": []
+    },
+    {
+      "name": "change-review",
+      "violations": []
+    },
+    {
+      "name": "rust-mcp-graph",
+      "violations": []
+    },
+    {
+      "name": "rust-harness-setup",
+      "violations": []
+    }
+  ],
+  "external_requests": [],
+  "native_app_tested": false,
+  "installed_harnesses_tested": false,
+  "python_bridge_via_test_ipc": true,
+  "rust_bridge_via_test_ipc": true,
+  "browser_version": "151.0.7922.34",
+  "viewport_sizes": [
+    "1380x900",
+    "900x740"
+  ],
+  "fixture_mode": true
+}

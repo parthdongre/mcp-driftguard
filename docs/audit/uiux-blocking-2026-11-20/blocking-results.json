@@ -1,0 +1,18 @@
+{
+  "date": "2026-11-20",
+  "rust_unit_tests": 136,
+  "frontend_unit_tests": 50,
+  "browser_checks": 51,
+  "browser_passed": true,
+  "automated_accessibility_violations": 0,
+  "manual_shared_block": "passed, two initial provider calls and no dispatch for denied attempts",
+  "automatic_shared_block": "passed, same provider-counter condition",
+  "server_stop_resume": "passed",
+  "unblock_requires_review": "passed",
+  "reapproval_restores_dispatch": "passed",
+  "system_policy_files_present": {
+    "codex": false,
+    "claude_code": false
+  },
+  "scope": "Isolated real gateway processes and synthetic providers. Desktop browser frontend uses test IPC. Installed client processes, live managed service and native screen-reader tasks were not exercised."
+}
