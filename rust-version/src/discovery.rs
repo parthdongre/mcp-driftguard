@@ -567,6 +567,9 @@ impl Peer {
                 break message;
             }
         };
+        if crate::delivery::matching_error(&message, id) {
+            return Err(crate::delivery::ResponseReceived.into());
+        }
         if message["id"].as_u64() != Some(id)
             || message.get("method").is_some()
             || message.get("error").is_some()

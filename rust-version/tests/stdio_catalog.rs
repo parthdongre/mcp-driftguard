@@ -13,6 +13,11 @@ fn main() {
         serve_fixture();
     } else if std::env::args().nth(1).as_deref() == Some("--chatty") {
         serve_chatty();
+    } else if std::env::args().nth(1).as_deref() == Some("--transport-evidence") {
+        gateway_survives_a_chatty_server_and_a_late_reply();
+        #[cfg(unix)]
+        hosted_broker_records_only_its_observed_receipt();
+        println!("Passed: stdio and hosted broker transport evidence");
     } else {
         collects_and_persists_a_paginated_catalog();
         gateway_requires_exact_definition_approval();
@@ -20,6 +25,8 @@ fn main() {
         shared_block_denies_calls_from_two_running_harness_routes(true);
         sentinel_blocks_sensitive_value_reuse();
         gateway_survives_a_chatty_server_and_a_late_reply();
+        #[cfg(unix)]
+        hosted_broker_records_only_its_observed_receipt();
         gateway_asks_before_a_risky_call();
         default_mode_approves_only_wording_changes_live();
         aggregate_blocks_a_secret_sent_to_a_different_server();
@@ -303,6 +310,29 @@ fn serve_chatty() {
                 "inputSchema":{"type":"object"}}]}),
             "tools/call" => {
                 record("called");
+                if let Some(mode) = ["rpc-error", "wrong-id", "malformed-error"]
+                    .into_iter()
+                    .find(|mode| std::path::Path::new(mode).exists())
+                {
+                    let id = if mode == "wrong-id" {
+                        json!(request["id"].as_u64().unwrap() + 100)
+                    } else {
+                        request["id"].clone()
+                    };
+                    let code = if mode == "malformed-error" {
+                        json!("invalid")
+                    } else {
+                        json!(-32000)
+                    };
+                    writeln!(output,"{}",json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":"private upstream error marker"}})).unwrap();
+                    output.flush().unwrap();
+                    continue;
+                }
+                if std::path::Path::new("tool-error").exists() {
+                    writeln!(output,"{}",json!({"jsonrpc":"2.0","id":request["id"],"result":{"content":[{"type":"text","text":"tool reported failure"}],"isError":true}})).unwrap();
+                    output.flush().unwrap();
+                    continue;
+                }
                 if std::path::Path::new("crash").exists() {
                     std::process::exit(1);
                 }
@@ -399,9 +429,43 @@ fn gateway_survives_a_chatty_server_and_a_late_reply() {
         "expected_sha256":review["sha256"],"expected_revision":review["revision"]}),
     );
 
+    let receipt = || {
+        let calls = bridge(json!({"action":"sentinel_calls"}));
+        bridge(json!({"action":"sentinel_evidence","call_id":calls[0]["id"]}))["receipt"].clone()
+    };
+    let check_receipt = |delivery: &str, outcome: &str| {
+        let evidence = receipt();
+        assert_eq!(evidence["decision"], "allowed", "{evidence}");
+        assert_eq!(evidence["delivery"], delivery, "{evidence}");
+        assert_eq!(evidence["outcome"], outcome, "{evidence}");
+        assert!(evidence["finish_event_id"].as_i64().is_some(), "{evidence}");
+        assert!(!evidence
+            .to_string()
+            .contains("private upstream error marker"));
+    };
     // Pings and unknown notifications arrive before every reply.
     let first = call(&mut exchange);
     assert_eq!(first["result"]["content"][0]["text"], "note", "{first}");
+    check_receipt("response_received", "completed");
+    for (mode, delivery) in [
+        ("rpc-error", "response_received"),
+        ("wrong-id", "unknown"),
+        ("malformed-error", "unknown"),
+    ] {
+        std::fs::write(root.path().join(mode), "").unwrap();
+        let failure = call(&mut exchange);
+        assert_eq!(
+            failure["error"]["data"]["reason"], "upstream_or_output_failure",
+            "{failure}"
+        );
+        check_receipt(delivery, "failed");
+        std::fs::remove_file(root.path().join(mode)).unwrap();
+    }
+    std::fs::write(root.path().join("tool-error"), "").unwrap();
+    let tool_error = call(&mut exchange);
+    assert_eq!(tool_error["result"]["isError"], true, "{tool_error}");
+    check_receipt("response_received", "failed");
+    std::fs::remove_file(root.path().join("tool-error")).unwrap();
 
     // The server answers 2.5 s late. The gateway stops waiting after 0.7 s.
     std::fs::write(root.path().join("slow"), "").unwrap();
@@ -410,6 +474,7 @@ fn gateway_survives_a_chatty_server_and_a_late_reply() {
         slow["error"]["data"]["reason"], "upstream_or_output_failure",
         "{slow}"
     );
+    check_receipt("unknown", "failed");
     std::fs::remove_file(root.path().join("slow")).unwrap();
 
     // The next call must work even though the late reply is still in flight.
@@ -422,6 +487,7 @@ fn gateway_survives_a_chatty_server_and_a_late_reply() {
         crashed["error"]["data"]["reason"], "upstream_or_output_failure",
         "{crashed}"
     );
+    check_receipt("unknown", "failed");
     std::fs::remove_file(root.path().join("crash")).unwrap();
     // The gateway reconnects on the next call instead of exiting.
     let recovered = call(&mut exchange);
@@ -456,6 +522,7 @@ fn gateway_survives_a_chatty_server_and_a_late_reply() {
         blocked["error"]["data"]["reason"], "output_policy",
         "{blocked}"
     );
+    check_receipt("response_received", "failed");
     // Off passes the text through unchanged.
     bridge(json!({"action":"set_output_mode","mode":"off"}));
     let raw = call(&mut exchange);
@@ -468,6 +535,22 @@ fn gateway_survives_a_chatty_server_and_a_late_reply() {
     bridge(json!({"action":"set_output_mode","mode":"block"}));
     let clean = call(&mut exchange);
     assert_eq!(clean["result"]["content"][0]["text"], "note", "{clean}");
+    check_receipt("response_received", "completed");
+    let recorded = bridge(json!({"action":"sentinel_calls"}));
+    let observed_calls = std::fs::read_to_string(root.path().join("called"))
+        .unwrap()
+        .lines()
+        .count();
+    assert_eq!(
+        observed_calls, 13,
+        "every submitted call reaches this fixture exactly once"
+    );
+    assert_eq!(
+        recorded.as_array().unwrap().len(),
+        observed_calls,
+        "each invocation has one receipt"
+    );
+    assert_eq!(bridge(json!({"action":"verify_audit"}))["ok"], true);
     assert!(
         root.path().join("ping-answered").exists(),
         "ping was not answered"
@@ -816,6 +899,13 @@ fn default_mode_approves_only_wording_changes_live() {
     assert!(gateway.wait().unwrap().success());
 }
 fn serve_codex_catalog() {
+    if let Some(home) = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.join("broker-fixture").is_file())
+    {
+        serve_hosted_broker(&home);
+        return;
+    }
     for line in std::io::stdin().lock().lines() {
         let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
         assert!(request.get("jsonrpc").is_none());
@@ -847,6 +937,173 @@ fn serve_codex_catalog() {
         };
         println!("{}", json!({"id":request["id"],"result":result}));
     }
+}
+
+fn serve_hosted_broker(home: &std::path::Path) {
+    let tool = json!({"name":"notes.read_note","description":"Read a fixture note.","inputSchema":{"type":"object"}});
+    for line in std::io::stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        assert!(request.get("jsonrpc").is_none());
+        let result = match request["method"].as_str().unwrap() {
+            "initialize" => json!({}),
+            "initialized" => continue,
+            "account/read" => json!({"account":{"id":"synthetic-private-account"}}),
+            "thread/start" => json!({"thread":{"id":"synthetic-broker-thread"}}),
+            "mcpServerStatus/list" => {
+                json!({"data":[{"name":"codex_apps","tools":{"notes.read_note":tool}}]})
+            }
+            "mcpServer/tool/call" => {
+                assert_eq!(request["params"]["tool"], "notes.read_note");
+                assert_eq!(request["params"]["server"], "codex_apps");
+                writeln!(
+                    OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(home.join("broker-calls"))
+                        .unwrap(),
+                    "called"
+                )
+                .unwrap();
+                if home.join("broker-error").exists() {
+                    println!(
+                        "{}",
+                        json!({"id":request["id"],"error":{"code":-32000,"message":"private broker error marker"}})
+                    );
+                    continue;
+                }
+                json!({"content":[{"type":"text","text":"broker fixture note"}]})
+            }
+            method => panic!("unexpected broker method {method}"),
+        };
+        println!("{}", json!({"id":request["id"],"result":result}));
+    }
+}
+
+#[cfg(unix)]
+fn hosted_broker_records_only_its_observed_receipt() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join(".codex");
+    let bin = root.path().join(".local/bin");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(home.join("config.toml"), "").unwrap();
+    std::fs::write(home.join("broker-fixture"), "").unwrap();
+    std::os::unix::fs::symlink(std::env::current_exe().unwrap(), bin.join("codex")).unwrap();
+    let db = root.path().join("review.sqlite");
+    let profile = root.path().join("hosted.json");
+    std::fs::write(
+        &profile,
+        json!({"server_id":"codex-hosted","transport":"codex_hosted","codex_home":home})
+            .to_string(),
+    )
+    .unwrap();
+    let binary = env!("CARGO_BIN_EXE_driftguard-rust");
+    let bridge = |request: Value| {
+        let mut child = Command::new(binary)
+            .arg("--db")
+            .arg(&db)
+            .env("DRIFTGUARD_HARNESS_HOME", root.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        write!(child.stdin.take().unwrap(), "{request}").unwrap();
+        let output = child.wait_with_output().unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["data"].clone()
+    };
+    let mut gateway = Command::new(binary)
+        .arg("--db")
+        .arg(&db)
+        .arg("serve")
+        .arg(&profile)
+        .env("DRIFTGUARD_HARNESS_HOME", root.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = gateway.stdin.take().unwrap();
+    let mut output = BufReader::new(gateway.stdout.take().unwrap());
+    let mut sequence = 0;
+    let mut rpc = |method: &str, params: Value| {
+        if method == "notifications/initialized" {
+            writeln!(
+                input,
+                "{}",
+                json!({"jsonrpc":"2.0","method":method,"params":params})
+            )
+            .unwrap();
+            return Value::Null;
+        }
+        sequence += 1;
+        let request = json!({"jsonrpc":"2.0","id":sequence,"method":method,"params":params});
+        writeln!(input, "{request}").unwrap();
+        loop {
+            let mut line = String::new();
+            assert_ne!(
+                output.read_line(&mut line).unwrap(),
+                0,
+                "hosted gateway exited"
+            );
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            if reply["id"] == sequence {
+                return reply;
+            }
+        }
+    };
+    assert!(rpc("initialize", json!({"protocolVersion":"2025-11-25"}))["result"].is_object());
+    rpc("notifications/initialized", json!({}));
+    let source = "gateway:direct:codex-hosted";
+    let review =
+        bridge(json!({"action":"review","server_id":source,"tool_name":"notes.read_note"}));
+    bridge(
+        json!({"action":"approve","server_id":source,"tool_name":"notes.read_note","expected_sha256":review["sha256"],"expected_revision":review["revision"]}),
+    );
+    assert_eq!(
+        rpc(
+            "tools/call",
+            json!({"name":"notes.read_note","arguments":{}})
+        )["result"]["content"][0]["text"],
+        "broker fixture note"
+    );
+    std::fs::write(home.join("broker-error"), "").unwrap();
+    let error = rpc(
+        "tools/call",
+        json!({"name":"notes.read_note","arguments":{}}),
+    );
+    assert_eq!(
+        error["error"]["data"]["reason"], "upstream_or_output_failure",
+        "{error}"
+    );
+    let calls = bridge(json!({"action":"sentinel_calls"}));
+    assert_eq!(calls.as_array().unwrap().len(), 2);
+    for (call, outcome) in [
+        (calls[0].clone(), "failed"),
+        (calls[1].clone(), "completed"),
+    ] {
+        let detail = bridge(json!({"action":"sentinel_evidence","call_id":call["id"]}));
+        assert_eq!(
+            detail["receipt"]["delivery"], "response_received",
+            "{detail}"
+        );
+        assert_eq!(detail["receipt"]["outcome"], outcome, "{detail}");
+        let serialized = detail["receipt"].to_string();
+        assert!(!serialized.contains("private broker error marker"));
+        assert!(!serialized.contains("synthetic-private-account"));
+    }
+    assert_eq!(
+        std::fs::read_to_string(home.join("broker-calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        2,
+        "no implicit broker retry"
+    );
+    assert_eq!(bridge(json!({"action":"verify_audit"}))["ok"], true);
+    drop(rpc);
+    drop(input);
+    assert!(gateway.wait().unwrap().success());
 }
 
 #[cfg(unix)]

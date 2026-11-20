@@ -10,6 +10,7 @@ mod console;
 mod contracts;
 mod credentials;
 mod decision_model;
+mod delivery;
 mod discovery;
 #[cfg(test)]
 mod fuzz_tests;
@@ -26,6 +27,7 @@ mod oauth;
 mod outputs;
 mod policy;
 mod review;
+mod sentinel_evidence;
 mod servers;
 mod taint;
 mod workspace;

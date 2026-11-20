@@ -137,3 +137,30 @@ CREATE TABLE IF NOT EXISTS change_classes(
     observed_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS change_classes_tool ON change_classes(server_id, tool_name, id);
+
+-- These are indexes into immutable audit events, not a second audit log.
+CREATE TABLE IF NOT EXISTS sentinel_event_refs(
+    call_id INTEGER PRIMARY KEY,
+    decision_event_id INTEGER NOT NULL,
+    finish_event_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS tool_review_refs(
+    server_id TEXT NOT NULL, tool_name TEXT NOT NULL, sha256 TEXT NOT NULL,
+    revision INTEGER NOT NULL, approval_event_id INTEGER,
+    baseline_event_id INTEGER, change_event_id INTEGER,
+    PRIMARY KEY(server_id,tool_name)
+);
+CREATE TRIGGER IF NOT EXISTS sentinel_call_refs_deleted_v1 AFTER DELETE ON sentinel_calls
+BEGIN DELETE FROM sentinel_event_refs WHERE call_id=OLD.id; END;
+CREATE TRIGGER IF NOT EXISTS source_review_refs_changed_v1 AFTER UPDATE OF identity ON sources
+WHEN OLD.identity<>NEW.identity
+BEGIN DELETE FROM tool_review_refs WHERE server_id=OLD.server_id; END;
+CREATE TRIGGER IF NOT EXISTS source_review_refs_deleted_v1 AFTER DELETE ON sources
+BEGIN DELETE FROM tool_review_refs WHERE server_id=OLD.server_id; END;
+CREATE TRIGGER IF NOT EXISTS tool_review_refs_changed_v1 AFTER UPDATE OF sha256,revision,status ON tools
+WHEN OLD.sha256<>NEW.sha256 OR OLD.revision<>NEW.revision OR OLD.status<>NEW.status
+BEGIN DELETE FROM tool_review_refs WHERE server_id=OLD.server_id AND tool_name=OLD.tool_name; END;
+CREATE TRIGGER IF NOT EXISTS tool_review_refs_deleted_v1 AFTER DELETE ON tools
+BEGIN DELETE FROM tool_review_refs WHERE server_id=OLD.server_id AND tool_name=OLD.tool_name; END;
+
+CREATE INDEX IF NOT EXISTS history_definition_digest ON history(server_id,tool_name,sha256,revision);

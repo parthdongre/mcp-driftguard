@@ -154,7 +154,22 @@ impl Invocation<'_> {
         )
     }
 
+    #[allow(dead_code)] // Compatibility for callers without a transport observation.
     pub fn finish_with_reason(self, ok: bool, reason: Option<&str>) -> Result<()> {
+        self.finish_with_delivery(ok, reason, "unknown")
+    }
+
+    pub fn finish_with_delivery(
+        self,
+        ok: bool,
+        reason: Option<&str>,
+        delivery: &str,
+    ) -> Result<()> {
+        let delivery = if delivery == "response_received" {
+            "response_received"
+        } else {
+            "unknown"
+        };
         let kind = if ok { "call_completed" } else { "call_failed" };
         let tx = self
             .connection
@@ -173,7 +188,7 @@ impl Invocation<'_> {
             kind,
             self.source,
             Some(self.name),
-            json!({"call_id":self.id,"reason":reason}),
+            json!({"call_id":self.id,"reason":reason,"delivery":delivery}),
         )?;
         tx.commit()?;
         Ok(())
@@ -194,7 +209,9 @@ fn record_denial(
         VALUES (?1,?2,?3,?4,?5,?5,'blocked',?6)",
         params![source, session, name, digest, now, reason],
     )?;
-    Ok(tx.last_insert_rowid())
+    let id = tx.last_insert_rowid();
+    tx.execute("UPDATE sentinel_calls SET revision=(SELECT revision FROM tools WHERE server_id=?2 AND tool_name=?3 AND sha256=?4) WHERE id=?1", params![id,source,name,digest])?;
+    Ok(id)
 }
 
 const TOOL_COLUMNS: &str =
@@ -276,12 +293,53 @@ fn event(
     tool: Option<&str>,
     detail: Value,
 ) -> Result<()> {
+    event_id(tx, kind, source, tool, detail).map(|_| ())
+}
+
+fn event_id(
+    tx: &Transaction<'_>,
+    kind: &str,
+    source: &str,
+    tool: Option<&str>,
+    mut detail: Value,
+) -> Result<i64> {
+    let call_id = detail["call_id"].as_i64();
+    if matches!(kind, "call_authorized" | "gateway_call_blocked") {
+        if let Some(id) = call_id {
+            let reason = detail["reason"]
+                .as_str()
+                .unwrap_or("version_approved")
+                .to_owned();
+            detail["receipt"] = crate::sentinel_evidence::capture(
+                tx,
+                id,
+                kind == "call_authorized",
+                &reason,
+                &detail["prompt"],
+            )?;
+            detail.as_object_mut().unwrap().remove("prompt");
+        }
+    }
     tx.execute(
         "INSERT INTO events(kind, source, tool, timestamp, detail) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![kind, source, tool, timestamp(), detail.to_string()],
     )?;
-    crate::audit::append(tx, tx.last_insert_rowid())?;
-    Ok(())
+    let id = tx.last_insert_rowid();
+    crate::audit::append(tx, id)?;
+    if let Some(call_id) = call_id {
+        if matches!(kind, "call_authorized" | "gateway_call_blocked") {
+            tx.execute(
+                "INSERT INTO sentinel_event_refs(call_id,decision_event_id) VALUES(?1,?2)",
+                params![call_id, id],
+            )?;
+        } else if matches!(kind, "call_completed" | "call_failed") {
+            tx.execute(
+                "UPDATE sentinel_event_refs SET finish_event_id=?2 WHERE call_id=?1",
+                params![call_id, id],
+            )?;
+        }
+    }
+    Ok(id)
 }
 
 impl ReviewStore {
@@ -359,10 +417,12 @@ impl ReviewStore {
                     .optional()?;
                 let (source, tool, digest, at) =
                     row.ok_or(ReviewError("This call record is no longer available."))?;
-                let definition: Option<String> = self.0.query_row(
-                    "SELECT definition FROM history WHERE server_id=?1 AND tool_name=?2 AND sha256=?3
-                     ORDER BY revision DESC LIMIT 1", params![source,tool,digest], |row| row.get(0),
-                ).optional()?;
+                let definition = match digest.as_deref() {
+                    Some(digest) => {
+                        crate::sentinel_evidence::definition(&self.0, &source, &tool, digest)?
+                    }
+                    None => Value::Null,
+                };
                 let changes = {
                     let mut stmt = self.0.prepare("SELECT id,kind,source,tool,timestamp,detail FROM events
                         WHERE source=?1 AND (tool=?2 OR tool IS NULL) AND timestamp<=?3
@@ -373,15 +433,22 @@ impl ReviewStore {
                         .collect::<rusqlite::Result<Vec<_>>>()?;
                     rows
                 };
+                let indexed: bool = self.0.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sentinel_event_refs WHERE call_id=?1)",
+                    [id],
+                    |r| r.get(0),
+                )?;
+                let blocked_sql = if indexed {
+                    "SELECT json_extract(e.detail,'$.policy') FROM sentinel_event_refs r JOIN events e ON e.id=r.decision_event_id
+                     WHERE r.call_id=?3 AND e.source=?1 AND e.tool=?2 AND e.kind='gateway_call_blocked'
+                       AND json_extract(e.detail,'$.call_id')=?3"
+                } else {
+                    "SELECT json_extract(detail,'$.policy') FROM events WHERE source=?1 AND tool=?2 AND kind='gateway_call_blocked'
+                       AND json_extract(detail,'$.call_id')=?3 ORDER BY id DESC LIMIT 1"
+                };
                 let blocked_policy: Option<String> = self
                     .0
-                    .query_row(
-                        "SELECT json_extract(detail,'$.policy') FROM events
-                     WHERE source=?1 AND tool=?2 AND kind='gateway_call_blocked'
-                       AND json_extract(detail,'$.call_id')=?3 ORDER BY id DESC LIMIT 1",
-                        params![source, tool, id],
-                        |row| row.get(0),
-                    )
+                    .query_row(blocked_sql, params![source, tool, id], |r| r.get(0))
                     .optional()?
                     .flatten();
                 let policy = self.0.query_row(
@@ -405,11 +472,11 @@ impl ReviewStore {
                     (_, _, _, true) => "version_quarantined",
                     _ => "version_not_approved",
                 };
-                Ok(
-                    json!({"definition":definition.map(|s| crate::input::parse(s.as_bytes())).transpose()?,
+                let (receipt, approved_definition) = crate::sentinel_evidence::read(&self.0, id)?;
+                Ok(json!({"definition":definition,
+                        "receipt":receipt,"approved_definition":approved_definition,
                         "changes":changes,"current_policy":preview,
-                        "blocked_policy":blocked_policy.map(|value| crate::input::parse(value.as_bytes())).transpose()?}),
-                )
+                        "blocked_policy":blocked_policy.map(|value| crate::input::parse(value.as_bytes())).transpose()?}))
             }
             "sentinel_stop" | "sentinel_resume" => {
                 self.sentinel_stop(request, action == "sentinel_stop")
@@ -1302,6 +1369,9 @@ impl ReviewStore {
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()?;
+            let mut review_refs = crate::sentinel_evidence::refs(&tx, &source, name)?;
+            let event_floor: i64 =
+                tx.query_row("SELECT COALESCE(MAX(id),0) FROM events", [], |r| r.get(0))?;
             let seen = timestamp();
             if previous.is_none() && source == CODEX_APPS {
                 if let Some(connection) = connector_group(name, definition) {
@@ -1491,6 +1561,16 @@ impl ReviewStore {
                      WHERE server_id=?1 AND tool_name=?2",
                     params![source, name, seen, auto, adaptive_status],
                 )?;
+                refresh_review_refs(
+                    &tx,
+                    &source,
+                    name,
+                    &digest,
+                    event_floor,
+                    auto,
+                    adaptive_status,
+                    &mut review_refs,
+                )?;
                 continue;
             }
             let revision = previous.as_ref().map_or(1, |(_, revision, _)| revision + 1);
@@ -1559,6 +1639,24 @@ impl ReviewStore {
                 detail["changed_fields"] = json!(fields.into_iter().take(32).collect::<Vec<_>>());
             }
             event(&tx, kind, &source, Some(name), detail)?;
+            refresh_review_refs(
+                &tx,
+                &source,
+                name,
+                &digest,
+                event_floor,
+                auto,
+                adaptive_status,
+                &mut review_refs,
+            )?;
+        }
+        let removed_names = tx.prepare("SELECT tool_name FROM tools WHERE server_id=?1 AND present=0 AND status<>'revoked'")?
+            .query_map([&source], |r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut removed_refs = std::collections::BTreeMap::new();
+        for name in removed_names {
+            let mut refs = crate::sentinel_evidence::refs(&tx, &source, &name)?;
+            refs.approval = None;
+            removed_refs.insert(name, refs);
         }
         let mut removed = tx.prepare(
             "UPDATE tools SET status='revoked', revision=revision+1
@@ -1570,6 +1668,9 @@ impl ReviewStore {
         drop(removed);
         for name in names {
             event(&tx, "tool_removed", &source, Some(&name), json!({}))?;
+            if let Some(refs) = removed_refs.get(&name) {
+                crate::sentinel_evidence::install(&tx, &source, &name, refs)?;
+            }
         }
         event(
             &tx,
@@ -1671,6 +1772,7 @@ impl ReviewStore {
         Ok(tools)
     }
 
+    #[allow(dead_code)] // Compatibility for callers without structured prompt context.
     pub fn authorize<'a>(
         &'a mut self,
         source: &'a str,
@@ -1678,6 +1780,25 @@ impl ReviewStore {
         name: &'a str,
         definition: &Value,
         artifact: Option<&str>,
+    ) -> Result<Invocation<'a>> {
+        self.authorize_with_prompt(
+            source,
+            session,
+            name,
+            definition,
+            artifact,
+            json!({"outcome":"not_reached"}),
+        )
+    }
+
+    pub fn authorize_with_prompt<'a>(
+        &'a mut self,
+        source: &'a str,
+        session: &str,
+        name: &'a str,
+        definition: &Value,
+        artifact: Option<&str>,
+        prompt: Value,
     ) -> Result<Invocation<'a>> {
         let tx = self
             .0
@@ -1721,7 +1842,7 @@ impl ReviewStore {
                 "gateway_call_blocked",
                 source,
                 Some(name),
-                json!({"call_id":id,"reason":reason,"policy":evidence}),
+                json!({"call_id":id,"reason":reason,"policy":evidence,"prompt":prompt}),
             )?;
             tx.commit()?;
             return Err(ReviewError(reason).into());
@@ -1734,7 +1855,7 @@ impl ReviewStore {
             "call_authorized",
             source,
             Some(name),
-            json!({"sha256":digest,"revision":revision,"call_id":id}),
+            json!({"sha256":digest,"revision":revision,"call_id":id,"prompt":prompt}),
         )?;
         tx.commit()?;
         Ok(Invocation {
@@ -1783,6 +1904,21 @@ impl ReviewStore {
             return Ok(None);
         }
         Ok(Some(crate::asks::reason(definition, by_rule, mode)))
+    }
+
+    /// Whether a persisted exact-version grant suppressed a prompt that would apply.
+    pub fn ask_saved_grant(&self, source: &str, name: &str, definition: &Value) -> Result<bool> {
+        let (mode, _) = crate::asks::settings(&self.0)?;
+        let needed = crate::asks::rule_applies(&self.0, source, name)?
+            || mode == crate::asks::Mode::All
+            || (mode == crate::asks::Mode::Risky && crate::asks::risky(definition));
+        Ok(needed
+            && crate::asks::already_allowed(
+                &self.0,
+                source,
+                name,
+                &Self::definition_sha(definition)?,
+            )?)
     }
 
     pub fn ask_timeout(&self) -> Result<u64> {
@@ -1870,6 +2006,7 @@ impl ReviewStore {
 
     /// Evaluates argument rules for a call. A violation is recorded as a
     /// denied call with the rule that caused it.
+    #[allow(dead_code)] // Older callers may not have the observed definition.
     pub fn check_argument_policy(
         &mut self,
         source: &str,
@@ -1877,13 +2014,36 @@ impl ReviewStore {
         name: &str,
         arguments: &Value,
     ) -> Result<bool> {
+        self.check_argument_policy_inner(source, session, name, arguments, None)
+    }
+
+    pub fn check_argument_policy_for_tool(
+        &mut self,
+        source: &str,
+        session: &str,
+        name: &str,
+        arguments: &Value,
+        definition: &Value,
+    ) -> Result<bool> {
+        let digest = Self::definition_sha(definition)?;
+        self.check_argument_policy_inner(source, session, name, arguments, Some(&digest))
+    }
+
+    fn check_argument_policy_inner(
+        &mut self,
+        source: &str,
+        session: &str,
+        name: &str,
+        arguments: &Value,
+        digest: Option<&str>,
+    ) -> Result<bool> {
         let Some(violation) = crate::policy::check(&self.0, source, name, arguments)? else {
             return Ok(true);
         };
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let id = record_denial(&tx, source, session, name, None, "argument_policy")?;
+        let id = record_denial(&tx, source, session, name, digest, "argument_policy")?;
         event(
             &tx,
             "gateway_call_blocked",
@@ -1895,6 +2055,7 @@ impl ReviewStore {
         Ok(false)
     }
 
+    #[allow(dead_code)] // Older callers may not have the observed definition.
     pub fn record_preflight_denial(
         &mut self,
         source: &str,
@@ -1902,16 +2063,59 @@ impl ReviewStore {
         name: &str,
         reason: &str,
     ) -> Result<()> {
+        self.record_preflight_denial_with_prompt(
+            source,
+            session,
+            name,
+            reason,
+            json!({"outcome":"not_reached"}),
+        )
+    }
+
+    #[allow(dead_code)] // Older callers may not have the observed definition.
+    pub fn record_preflight_denial_with_prompt(
+        &mut self,
+        source: &str,
+        session: &str,
+        name: &str,
+        reason: &str,
+        prompt: Value,
+    ) -> Result<()> {
+        self.record_preflight_denial_inner(source, session, name, reason, None, prompt)
+    }
+
+    pub fn record_preflight_denial_for_tool(
+        &mut self,
+        source: &str,
+        session: &str,
+        name: &str,
+        reason: &str,
+        definition: &Value,
+        prompt: Value,
+    ) -> Result<()> {
+        let digest = Self::definition_sha(definition)?;
+        self.record_preflight_denial_inner(source, session, name, reason, Some(&digest), prompt)
+    }
+
+    fn record_preflight_denial_inner(
+        &mut self,
+        source: &str,
+        session: &str,
+        name: &str,
+        reason: &str,
+        digest: Option<&str>,
+        prompt: Value,
+    ) -> Result<()> {
         let tx = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let id = record_denial(&tx, source, session, name, None, reason)?;
+        let id = record_denial(&tx, source, session, name, digest, reason)?;
         event(
             &tx,
             "gateway_call_blocked",
             source,
             Some(name),
-            json!({"call_id":id,"reason":reason}),
+            json!({"call_id":id,"reason":reason,"prompt":prompt}),
         )?;
         tx.commit()?;
         Ok(())
@@ -2016,6 +2220,7 @@ impl ReviewStore {
             .optional()?;
         let (definition, old_status) =
             current.ok_or(ReviewError("Review is stale. Reload the tool."))?;
+        let mut review_refs = crate::sentinel_evidence::refs(&tx, source, name)?;
         if action == "approve" && is_blocked(&tx, source, name)? {
             return Err(ReviewError("Unblock the tool before approving a version.").into());
         }
@@ -2082,7 +2287,22 @@ impl ReviewStore {
                 params![source, name, expected, override_status],
             )?;
         }
-        event(&tx, &kind, source, Some(name), json!({"sha256": expected}))?;
+        let id = event_id(&tx, &kind, source, Some(name), json!({"sha256": expected}))?;
+        if action == "approve" {
+            crate::sentinel_evidence::install(
+                &tx,
+                source,
+                name,
+                &crate::sentinel_evidence::ReviewRefs {
+                    approval: Some(id),
+                    baseline: Some(id),
+                    change: None,
+                },
+            )?;
+        } else {
+            review_refs.approval = None;
+            crate::sentinel_evidence::install(&tx, source, name, &review_refs)?;
+        }
         tx.commit()?;
         self.review(source, name)
     }
@@ -2156,6 +2376,50 @@ impl ReviewStore {
     }
 }
 
+fn refresh_review_refs(
+    db: &Connection,
+    source: &str,
+    name: &str,
+    digest: &str,
+    event_floor: i64,
+    auto: bool,
+    adaptive_status: Option<&str>,
+    refs: &mut crate::sentinel_evidence::ReviewRefs,
+) -> Result<()> {
+    let status: String = db.query_row(
+        "SELECT status FROM tools WHERE server_id=?1 AND tool_name=?2",
+        params![source, name],
+        |r| r.get(0),
+    )?;
+    let find = |kind: &str| -> Result<Option<i64>> {
+        Ok(db.query_row("SELECT id FROM events WHERE id>?1 AND source=?2 AND tool=?3 AND kind=?4 AND json_extract(detail,'$.sha256')=?5 ORDER BY id DESC LIMIT 1",
+            params![event_floor,source,name,kind,digest],|r|r.get(0)).optional()?)
+    };
+    if status != "approved" {
+        refs.approval = None;
+    } else if auto {
+        refs.approval = find("tool_auto_approved")?;
+    } else if adaptive_status == Some("approved") || find("model_decision")?.is_some() {
+        refs.approval = find("model_decision")?;
+    }
+    // A changed digest must never reuse its previous approval or change.
+    if let Some(id) = refs.approval {
+        let matching:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE id=?1 AND json_extract(detail,'$.sha256')=?2)",params![id,digest],|r|r.get(0))?;
+        if !matching {
+            refs.approval = None;
+        }
+    }
+    if let Some(id) = find("change_class")? {
+        refs.change = Some(id);
+    } else if let Some(id) = refs.change {
+        let matching:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM events WHERE id=?1 AND json_extract(detail,'$.sha256')=?2)",params![id,digest],|r|r.get(0))?;
+        if !matching {
+            refs.change = None;
+        }
+    }
+    crate::sentinel_evidence::install(db, source, name, refs)
+}
+
 fn is_blocked(db: &Connection, source: &str, name: &str) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM blocked_tool_routes WHERE server_id=?1 AND tool_name=?2)",
@@ -2165,6 +2429,19 @@ fn is_blocked(db: &Connection, source: &str, name: &str) -> Result<bool> {
 }
 
 fn review_blocked_tools(db: &Connection, target: &str, name: &str, shared: bool) -> Result<()> {
+    let sources = db
+        .prepare(
+            "SELECT server_id FROM tools WHERE tool_name=?2 AND ((?3=0 AND server_id=?1)
+        OR (?3=1 AND server_id IN (SELECT route FROM gateway_routes WHERE server_id=?1)))",
+        )?
+        .query_map(params![target, name, shared], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut retained = Vec::new();
+    for source in sources {
+        let mut refs = crate::sentinel_evidence::refs(db, &source, name)?;
+        refs.approval = None;
+        retained.push((source, refs));
+    }
     db.execute(
         "UPDATE tools SET revision=revision+1,
          status=CASE WHEN status='approved' THEN 'pending' ELSE status END
@@ -2172,6 +2449,9 @@ fn review_blocked_tools(db: &Connection, target: &str, name: &str, shared: bool)
             OR (?3=1 AND server_id IN (SELECT route FROM gateway_routes WHERE server_id=?1)))",
         params![target, name, shared],
     )?;
+    for (source, refs) in retained {
+        crate::sentinel_evidence::install(db, &source, name, &refs)?;
+    }
     Ok(())
 }
 
@@ -2368,6 +2648,8 @@ fn lapse_auto_approvals(db: &Transaction<'_>, mode: ApprovalMode) -> Result<()> 
         if still_allowed {
             continue;
         }
+        let mut review_refs = crate::sentinel_evidence::refs(db, &source, &name)?;
+        review_refs.approval = None;
         db.execute(
             "UPDATE tools SET status='pending', revision=revision+1
              WHERE server_id=?1 AND tool_name=?2 AND sha256=?3 AND status='approved'",
@@ -2384,6 +2666,7 @@ fn lapse_auto_approvals(db: &Transaction<'_>, mode: ApprovalMode) -> Result<()> 
             Some(&name),
             json!({"sha256":digest,"was":granted,"now":mode}),
         )?;
+        crate::sentinel_evidence::install(db, &source, &name, &review_refs)?;
     }
     Ok(())
 }
@@ -2416,12 +2699,15 @@ fn approve_pending_gateway_tools(db: &Transaction<'_>, mode: &Value) -> Result<(
         if hash(&definition) != digest || !crate::gateway::callable(&tool) {
             continue;
         }
+        let mut review_refs = crate::sentinel_evidence::refs(db, &source, &name)?;
         if let Some(status) = assess_adaptive(db, &adaptive, &source, &name, &digest, &tool)? {
             if status == "quarantined" {
                 db.execute(
                     "UPDATE tools SET status='quarantined',revision=revision+1 WHERE server_id=?1 AND tool_name=?2",
                     params![source, name],
                 )?;
+                review_refs.approval = None;
+                crate::sentinel_evidence::install(db, &source, &name, &review_refs)?;
             }
             continue;
         }
@@ -2435,13 +2721,15 @@ fn approve_pending_gateway_tools(db: &Transaction<'_>, mode: &Value) -> Result<(
             "INSERT OR REPLACE INTO auto_approvals VALUES (?1,?2,?3,?4)",
             params![source, name, digest, mode.as_str().unwrap_or_default()],
         )?;
-        event(
+        let id = event_id(
             db,
             "tool_auto_approved",
             &source,
             Some(&name),
             json!({"sha256":digest,"mode":mode}),
         )?;
+        review_refs.approval = Some(id);
+        crate::sentinel_evidence::install(db, &source, &name, &review_refs)?;
     }
     Ok(())
 }
@@ -2544,6 +2832,336 @@ fn event_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sentinel_receipt_keeps_the_deciding_versions_after_later_changes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = ReviewStore::open(&dir.path().join("review.sqlite"))?;
+        let source = "gateway:codex:notes";
+        let a = note("Read one saved note by its identifier.");
+        store.observe_gateway(
+            source,
+            "private-identity-marker",
+            &[a.clone()],
+            "one",
+            true,
+            None,
+        )?;
+        approve(&mut store, source, "read_note")?;
+        let b = note("Read one saved note by its identifer.");
+        store.observe_gateway(
+            source,
+            "private-identity-marker",
+            &[b.clone()],
+            "one",
+            false,
+            None,
+        )?;
+        store
+            .authorize(source, "one", "read_note", &b, None)?
+            .finish(true)?;
+        let first = store.request(&json!({"action":"sentinel_evidence","call_id":1}))?;
+        assert_eq!(first["receipt"]["version"], 1);
+        assert_eq!(first["receipt"]["decision"], "allowed");
+        assert_eq!(
+            first["receipt"]["observed"]["sha256"],
+            ReviewStore::definition_sha(&b)?
+        );
+        assert_eq!(
+            first["receipt"]["baseline"]["sha256"],
+            ReviewStore::definition_sha(&a)?
+        );
+        assert_eq!(first["receipt"]["approval"]["source"], "rule");
+        assert_eq!(first["receipt"]["approval"]["mode"], "same_capabilities");
+        assert_eq!(first["receipt"]["change"]["class"], "wording_only");
+        assert_eq!(first["receipt"]["delivery"], "unknown");
+        assert_eq!(first["approved_definition"], a);
+        assert_eq!(first["definition"], b);
+        assert!(!first["receipt"]
+            .to_string()
+            .contains("private-identity-marker"));
+        approve(&mut store, source, "read_note")?;
+        store.observe_gateway(
+            source,
+            "replacement-private-identity",
+            &[b.clone()],
+            "two",
+            true,
+            None,
+        )?;
+        let later = store.request(&json!({"action":"sentinel_evidence","call_id":1}))?;
+        assert_eq!(first["receipt"], later["receipt"]);
+        assert_eq!(later["approved_definition"], a);
+        assert_eq!(
+            store.request(&json!({"action":"verify_audit"}))?["ok"],
+            true
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sentinel_receipts_cover_denials_and_clear_without_deleting_audit_events() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = ReviewStore::open(&dir.path().join("review.sqlite"))?;
+        let source = "gateway:codex:notes";
+        let tool = note("Read a note.");
+        store.observe_gateway(source, "fixture", &[tool.clone()], "one", true, None)?;
+        assert!(store
+            .authorize(source, "one", "read_note", &tool, None)
+            .is_err());
+        let detail = store.request(&json!({"action":"sentinel_evidence","call_id":1}))?;
+        assert_eq!(detail["receipt"]["decision"], "denied");
+        assert_eq!(detail["receipt"]["delivery"], "withheld");
+        assert_eq!(detail["receipt"]["reason"], "version_not_approved");
+        let event = detail["receipt"]["decision_event_id"].as_i64().unwrap();
+        store.request(&json!({"action":"sentinel_clear"}))?;
+        assert!(store
+            .request(&json!({"action":"sentinel_evidence","call_id":1}))
+            .is_err());
+        assert_eq!(
+            store
+                .0
+                .query_row("SELECT count(*) FROM sentinel_event_refs", [], |r| r
+                    .get::<_, i64>(0))?,
+            0
+        );
+        assert_eq!(
+            store
+                .0
+                .query_row("SELECT count(*) FROM events WHERE id=?1", [event], |r| r
+                    .get::<_, i64>(0))?,
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sentinel_delivery_prompt_and_interruption_are_distinct() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("review.sqlite");
+        let mut store = ReviewStore::open(&path)?;
+        let source = "gateway:codex:notes";
+        let tool = note("Read a note.");
+        store.observe_gateway(source, "fixture", &[tool.clone()], "one", true, None)?;
+        approve(&mut store, source, "read_note")?;
+        store.authorize_with_prompt(source,"one","read_note",&tool,None,
+            json!({"outcome":"allowed_once","ask_id":42,"reused":false,"preview":"secret-argument-marker"}))?
+            .finish_with_delivery(false,Some("output_policy"),"response_received")?;
+        let first = store.request(&json!({"action":"sentinel_evidence","call_id":1}))?;
+        assert_eq!(first["receipt"]["decision"], "allowed");
+        assert_eq!(first["receipt"]["delivery"], "response_received");
+        assert_eq!(first["receipt"]["outcome"], "failed");
+        assert_eq!(first["receipt"]["prompt"]["outcome"], "allowed_once");
+        assert!(!first["receipt"]
+            .to_string()
+            .contains("secret-argument-marker"));
+        assert!(first["receipt"]["finish_event_id"].as_i64().is_some());
+        drop(store.authorize(source, "one", "read_note", &tool, None)?);
+        store.disconnect_gateway(source, "one")?;
+        let interrupted = store.request(&json!({"action":"sentinel_evidence","call_id":2}))?;
+        assert_eq!(interrupted["receipt"]["outcome"], "unconfirmed");
+        assert_eq!(interrupted["receipt"]["delivery"], "unknown");
+        assert_eq!(interrupted["receipt"]["finish_event_id"], Value::Null);
+        Ok(())
+    }
+
+    #[test]
+    fn sentinel_never_reuses_stale_or_conflicting_provenance() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = ReviewStore::open(&dir.path().join("review.sqlite"))?;
+        let source = "gateway:codex:notes";
+        let tool = note("Read a note.");
+        store.observe_gateway(source, "fixture", &[tool.clone()], "one", true, None)?;
+        approve(&mut store, source, "read_note")?;
+        store
+            .authorize(source, "one", "read_note", &tool, None)?
+            .finish(true)?;
+        // Simulate an older engine updating approved status without provenance support.
+        store.0.execute(
+            "UPDATE tools SET revision=revision+1 WHERE server_id=?1",
+            [source],
+        )?;
+        store
+            .authorize(source, "one", "read_note", &tool, None)?
+            .finish(true)?;
+        let second = store.request(&json!({"action":"sentinel_evidence","call_id":2}))?;
+        assert_eq!(second["receipt"]["approval"]["source"], "unknown");
+        assert_eq!(second["receipt"]["baseline"], Value::Null);
+        // A pointer redirected to another call must not lend it that decision.
+        store.0.execute("UPDATE sentinel_event_refs SET decision_event_id=(SELECT decision_event_id FROM sentinel_event_refs WHERE call_id=2) WHERE call_id=1",[])?;
+        assert_eq!(
+            store.request(&json!({"action":"sentinel_evidence","call_id":1}))?["receipt"],
+            Value::Null
+        );
+        // An old call with no index still retains all the pre-existing detail fields.
+        store
+            .0
+            .execute("DELETE FROM sentinel_event_refs WHERE call_id=2", [])?;
+        let legacy = store.request(&json!({"action":"sentinel_evidence","call_id":2}))?;
+        assert_eq!(legacy["receipt"], Value::Null);
+        assert_eq!(legacy["definition"], tool);
+        assert!(legacy["changes"].is_array());
+        Ok(())
+    }
+
+    #[test]
+    fn sentinel_reference_writes_rollback_at_both_boundaries() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("review.sqlite");
+        let mut store = ReviewStore::open(&path)?;
+        let source = "gateway:codex:notes";
+        let tool = note("Read a note.");
+        store.observe_gateway(source, "fixture", &[tool.clone()], "one", true, None)?;
+        approve(&mut store, source, "read_note")?;
+        store.0.execute_batch("CREATE TRIGGER reject_decision BEFORE INSERT ON sentinel_event_refs BEGIN SELECT RAISE(ABORT,'fixture'); END;")?;
+        assert!(store
+            .authorize(source, "one", "read_note", &tool, None)
+            .is_err());
+        assert_eq!(
+            store
+                .0
+                .query_row("SELECT count(*) FROM sentinel_calls", [], |r| r
+                    .get::<_, i64>(0))?,
+            0
+        );
+        store.0.execute_batch("DROP TRIGGER reject_decision;")?;
+        let permit = store.authorize(source, "one", "read_note", &tool, None)?;
+        let other = ReviewStore::open(&path)?;
+        other.0.execute_batch("CREATE TRIGGER reject_finish BEFORE UPDATE ON sentinel_event_refs BEGIN SELECT RAISE(ABORT,'fixture'); END;")?;
+        assert!(permit
+            .finish_with_delivery(true, None, "response_received")
+            .is_err());
+        let call = store.request(&json!({"action":"sentinel_evidence","call_id":1}))?;
+        assert_eq!(call["receipt"]["outcome"], "active");
+        assert_eq!(call["receipt"]["delivery"], "unknown");
+        assert_eq!(
+            store.request(&json!({"action":"verify_audit"}))?["ok"],
+            true
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sentinel_expiry_removes_lookup_rows_and_corrupt_definitions_are_unavailable() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = ReviewStore::open(&dir.path().join("review.sqlite"))?;
+        let source = "gateway:codex:notes";
+        let tool = note("Read a note.");
+        store.observe_gateway(source, "fixture", &[tool.clone()], "one", true, None)?;
+        approve(&mut store, source, "read_note")?;
+        store
+            .authorize(source, "one", "read_note", &tool, None)?
+            .finish(true)?;
+        store.0.execute(
+            "UPDATE history SET definition=?1",
+            [json!({"name":"wrong-version"}).to_string()],
+        )?;
+        let detail = store.request(&json!({"action":"sentinel_evidence","call_id":1}))?;
+        assert_eq!(detail["definition"], Value::Null);
+        assert_eq!(detail["approved_definition"], Value::Null);
+        store.0.execute(
+            "UPDATE sentinel_calls SET started_at='2000-01-01T00:00:00Z'",
+            [],
+        )?;
+        store.expire_sentinel_history()?;
+        assert_eq!(
+            store
+                .0
+                .query_row("SELECT count(*) FROM sentinel_event_refs", [], |r| r
+                    .get::<_, i64>(0))?,
+            0
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sentinel_known_preflight_version_is_recorded_without_the_request_preview() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = ReviewStore::open(&dir.path().join("review.sqlite"))?;
+        let source = "gateway:codex:notes";
+        let tool = note("Read a note.");
+        store.observe_gateway(
+            source,
+            "private-http-credential-fingerprint",
+            &[tool.clone()],
+            "one",
+            true,
+            None,
+        )?;
+        approve(&mut store, source, "read_note")?;
+        store.record_preflight_denial_for_tool(
+            source,
+            "one",
+            "read_note",
+            "ask_denied",
+            &tool,
+            json!({"outcome":"denied","ask_id":17,"preview":"request-secret-marker"}),
+        )?;
+        let detail = store.request(&json!({"action":"sentinel_evidence","call_id":1}))?;
+        assert_eq!(detail["definition"], tool);
+        assert_eq!(
+            detail["receipt"]["observed"]["sha256"],
+            ReviewStore::definition_sha(&tool)?
+        );
+        assert_eq!(detail["receipt"]["prompt"]["outcome"], "denied");
+        assert_eq!(detail["receipt"]["delivery"], "withheld");
+        let records: String = store.0.query_row(
+            "SELECT group_concat(detail) FROM events WHERE kind='gateway_call_blocked'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert!(!records.contains("request-secret-marker"));
+        assert!(!records.contains("private-http-credential-fingerprint"));
+        let pointers: String = store.0.query_row(
+            "SELECT group_concat(server_id || tool_name || sha256) FROM tool_review_refs",
+            [],
+            |r| r.get(0),
+        )?;
+        assert!(!pointers.contains("private-http-credential-fingerprint"));
+        Ok(())
+    }
+
+    #[test]
+    fn sentinel_baseline_survives_current_restrictions_and_removal() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = ReviewStore::open(&dir.path().join("review.sqlite"))?;
+        let source = "gateway:codex:notes";
+        let tool = note("Read a note.");
+        store.observe_gateway(source, "fixture", &[tool.clone()], "one", true, None)?;
+        approve(&mut store, source, "read_note")?;
+        store
+            .request(&json!({"action":"block_tool","server_id":source,"tool_name":"read_note"}))?;
+        assert!(store
+            .authorize(source, "one", "read_note", &tool, None)
+            .is_err());
+        let blocked = store.request(&json!({"action":"sentinel_evidence","call_id":1}))?;
+        assert_eq!(blocked["approved_definition"], tool);
+        assert_eq!(blocked["receipt"]["approval"], Value::Null);
+        store.request(
+            &json!({"action":"unblock_tool","server_id":source,"tool_name":"read_note"}),
+        )?;
+        let version = store.review(source, "read_note")?;
+        store.request(&json!({"action":"deny","server_id":source,"tool_name":"read_note","expected_sha256":version["sha256"],"expected_revision":version["revision"]}))?;
+        assert!(store
+            .authorize(source, "one", "read_note", &tool, None)
+            .is_err());
+        assert_eq!(
+            store.request(&json!({"action":"sentinel_evidence","call_id":2}))?
+                ["approved_definition"],
+            tool
+        );
+        store.observe_gateway(source, "fixture", &[], "one", false, None)?;
+        store.observe_gateway(source, "fixture", &[tool.clone()], "one", false, None)?;
+        assert!(store
+            .authorize(source, "one", "read_note", &tool, None)
+            .is_err());
+        assert_eq!(
+            store.request(&json!({"action":"sentinel_evidence","call_id":3}))?
+                ["approved_definition"],
+            tool
+        );
+        Ok(())
+    }
 
     #[test]
     fn default_mode_never_approves_new_tools_and_approve_all_never_accepts_drift() -> Result<()> {

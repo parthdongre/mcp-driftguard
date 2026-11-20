@@ -19,3 +19,6 @@
 .graph-node[data-tone=active] .graph-node-icon { animation: sentinel-pulse 1.8s ease-in-out infinite; }
 .graph-node[data-tone=live] .graph-node-icon,.graph-node[data-tone=completed] .graph-node-icon { color: var(--green); background: var(--green-bg); }
 @keyframes sentinel-pulse { 50% { box-shadow: 0 0 0 5px transparent; } from,to { box-shadow: 0 0 0 1px var(--green); } }
+
+.sentinel-receipt dd { margin: 0 0 12px; overflow-wrap: anywhere; }
+.sentinel-receipt dt { font-weight: 600; }

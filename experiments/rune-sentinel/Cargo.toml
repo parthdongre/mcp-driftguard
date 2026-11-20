@@ -1,0 +1,26 @@
+[package]
+name = "sentinel-rune"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "e61dc49e9dda2ce2d206766f67c633972800c4ad", features = ["tooling"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Dependency-level patch tables do not propagate. Keep Rune's platform/accessibility
+# fixes at the exact same revision as the framework.
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "e61dc49e9dda2ce2d206766f67c633972800c4ad" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "e61dc49e9dda2ce2d206766f67c633972800c4ad" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "e61dc49e9dda2ce2d206766f67c633972800c4ad" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "e61dc49e9dda2ce2d206766f67c633972800c4ad" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "e61dc49e9dda2ce2d206766f67c633972800c4ad" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "e61dc49e9dda2ce2d206766f67c633972800c4ad" }
+
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package."*"]
+debug = false

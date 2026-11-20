@@ -4,6 +4,7 @@ import { formatTime } from './review-utils';
 import type { AuditEvent, BlockPolicyEvidence, GraphRoute, ToolDefinition } from './types';
 import { Dialog } from './Dialog';
 import './sentinel.css';
+import { SentinelCallEvidence, definitionPreview, type CallEvidence } from './SentinelCallEvidence';
 
 export interface SentinelCall {
   id: number;
@@ -37,7 +38,7 @@ const reasons: Record<string, string> = {
   upstream_reported_error: 'The upstream tool reported an error.',
 };
 
-interface Evidence {
+interface Evidence extends CallEvidence {
   definition: ToolDefinition | null;
   changes: AuditEvent[];
   current_policy: string;
@@ -64,15 +65,22 @@ export function Sentinel({ calls, routes, onRefresh }: {
   const visible = records.filter(call => (!route || call.source === route) && (!session || call.session === session)
     && (!filter || filter === call.state) && call.tool.toLowerCase().includes(query.trim().toLowerCase()));
   const selected = records.find(call => call.id === selectedId);
+  const selectedState = selected?.state;
+  const policyKey = routes.map(item => item.source_id + ':' + item.stopped).join('|');
   useEffect(() => {
     setEvidence(null);
+  }, [selectedId]);
+  useEffect(() => {
     if (!selectedId) return;
     let active = true;
-    void request<Evidence>({ action: 'sentinel_evidence', call_id: selectedId })
-      .then(value => { if (active) setEvidence(value); })
-      .catch(failure => { if (active) setError(String(failure.message ?? failure)); });
-    return () => { active = false; };
-  }, [selectedId]);
+    setError('');
+    const timer = window.setTimeout(() => {
+      void request<Evidence>({ action: 'sentinel_evidence', call_id: selectedId })
+        .then(value => { if (active) setEvidence(value); })
+        .catch(failure => { if (active) setError(String(failure.message ?? failure)); });
+    }, 150);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [selectedId, selectedState, calls, policyKey]);
   const update = async () => {
     if (!confirm) return;
     setBusy(true); setError('');
@@ -147,12 +155,8 @@ export function Sentinel({ calls, routes, onRefresh }: {
       {evidence?.changes.length ? <details><summary>Recorded changes before this call</summary><ul>
         {evidence.changes.map(event => <li key={event.id}>{event.event.replaceAll('_', ' ')} · {formatTime(event.timestamp)}</li>)}
       </ul></details> : null}
-      {evidence?.definition ? <details><summary>Tool definition at the time</summary><pre>{JSON.stringify(evidence.definition, null, 2)}</pre></details> : null}
-      {evidence ? <details><summary>Policy comparison</summary>
-        <p>{evidence.current_policy === 'version_eligible' ? 'The recorded version was eligible under the policy when opened.'
-          : reasons[evidence.current_policy]}</p>
-        <p>This comparison uses saved metadata. A new call would also need to pass request checks.</p>
-      </details> : null}
+      {evidence?.definition ? <details><summary>Tool definition at the time</summary><pre>{definitionPreview(evidence.definition)}</pre></details> : null}
+      {evidence ? <SentinelCallEvidence evidence={evidence} /> : <p role="status">{error ? 'Decision evidence could not be loaded.' : 'Loading decision evidence…'}</p>}
     </div> : null}
     {confirm ? <Dialog title={confirm === 'clear' ? 'Clear Sentinel call history?' : confirm === 'stop' ? 'Stop this managed MCP server?' : 'Resume this managed MCP server?'} onClose={() => { if (!busy) setConfirm(null); }}>
       <p className="dialog-copy">{confirm === 'clear' ? 'This removes completed and inactive call records. Tool reviews and security decisions stay available.'

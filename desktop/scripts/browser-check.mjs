@@ -247,8 +247,9 @@ async function checkRustConnection(engine) {
     await recorder.getByRole('button', { name: /read_sample.*blocked/ }).click();
     await recorder.getByText('The server was stopped across managed routes.', { exact: true }).waitFor();
     await recorder.getByText('Last successful call', { exact: false }).waitFor();
-    await recorder.getByText('Policy comparison', { exact: true }).click();
-    assert.equal(await recorder.getByText('The server was stopped across managed routes.', { exact: true }).count(), 2);
+    await recorder.getByRole('heading', { name: 'Current version eligibility', exact: true }).waitFor();
+    await recorder.getByText('Withheld before dispatch', { exact: false }).waitFor();
+    await recorder.getByText('Server stopped', { exact: true }).waitFor();
     await auditAccessibility('sentinel-time-machine', tab);
     await tab.screenshot({ path: fileURLToPath(new URL('sentinel-time-machine.png', output)), fullPage: true });
     await tab.getByRole('button', { name: 'Resume managed server', exact: true }).click();

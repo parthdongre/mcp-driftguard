@@ -408,7 +408,12 @@ impl HttpPeer {
             .spawn(move || {
                 if !sender.is_closed() {
                     let _ = sender.send(wire.send().map_err(|error| {
-                        match error.downcast::<ReviewError>() {
+                        // A well-formed reply to this request proves the server received
+                        // the call, even though the reply is an error. Keep that fact.
+                        if error.is::<crate::delivery::ResponseReceived>() {
+                            return Failure::Received;
+                        }
+                        Failure::Review(match error.downcast::<ReviewError>() {
                             Ok(error)
                                 if matches!(
                                     error.0,
@@ -419,14 +424,20 @@ impl HttpPeer {
                                 *error
                             }
                             _ => ReviewError(FAILED),
-                        }
+                        })
                     }));
                 }
             })?;
         let response = tokio::time::timeout(wait, receiver)
             .await
             .map_err(|_| ReviewError("HTTP request timed out. Reconnect and review the server."))?
-            .map_err(|_| ReviewError(FAILED))??;
+            .map_err(|_| ReviewError(FAILED))?
+            .map_err(|failure| -> Box<dyn Error> {
+                match failure {
+                    Failure::Received => crate::delivery::ResponseReceived.into(),
+                    Failure::Review(error) => error.into(),
+                }
+            })?;
         self.session = response.session;
         self.changed |= response.changed;
         self.closed = false;
@@ -545,6 +556,13 @@ struct Exchange {
     body: Vec<u8>,
     headers: Vec<(String, String)>,
     deadline: Instant,
+}
+
+/// Why an exchange on the worker thread failed, in a form that can cross the channel.
+enum Failure {
+    Review(ReviewError),
+    /// The server sent a well-formed JSON-RPC error that answers this request.
+    Received,
 }
 
 struct Received {
@@ -757,6 +775,9 @@ fn accept(bytes: &[u8], id: u64, modern: bool, changed: &mut bool) -> Result<Opt
         *changed |= method == "notifications/tools/list_changed";
         return Ok(None);
     }
+    if crate::delivery::matching_error(&message, id) {
+        return Err(crate::delivery::ResponseReceived.into());
+    }
     if message["id"].as_u64() != Some(id)
         || message.get("error").is_some()
         || !message["result"].is_object()
@@ -920,6 +941,22 @@ fn encode_header(value: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn matching_rpc_error_is_observed_but_wrong_id_is_unknown() {
+        let mut changed = false;
+        let error = super::accept(br#"{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"private-upstream-error"}}"#, 7, false, &mut changed).unwrap_err();
+        assert!(error.is::<crate::delivery::ResponseReceived>());
+        assert!(!error.to_string().contains("private-upstream-error"));
+        let wrong = super::accept(
+            br#"{"jsonrpc":"2.0","id":8,"error":{"code":-32603,"message":"x"}}"#,
+            7,
+            false,
+            &mut changed,
+        )
+        .unwrap_err();
+        assert!(!wrong.is::<crate::delivery::ResponseReceived>());
+    }
+
     use super::*;
     use serde_json::json;
     use std::io::Write;

@@ -300,3 +300,18 @@ output, and never forwards raw CLI output into the UI. A model's final text is
 not proof: success requires an actual successful sample MCP call tagged to this
 adapter. A read-only shell sandbox does not restrict MCP server behavior; the
 separate Filesystem root and exact-version approval enforce this sample scope.
+
+## Sentinel decision receipts
+
+New Rust gateway calls carry compact decision evidence in the existing audit
+stream. The selected-call view distinguishes the historical authorization,
+the observed upstream response, and current version eligibility. A matching RPC
+response establishes an upstream observation. Transport failure and interrupted
+sessions leave delivery unknown. Hosted routes observe the local broker boundary.
+A recorded response does not establish the provider's external side effects.
+
+Receipts contain tool digests, event references, approval origin and bounded
+reason codes. Arguments, raw tool responses, prompt previews, upstream error
+messages and source identities are excluded. Older calls can have partial or
+unavailable provenance. Clearing call history removes selectable details and
+preserves the existing security audit events.

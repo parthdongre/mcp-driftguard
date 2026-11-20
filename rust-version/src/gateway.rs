@@ -479,7 +479,7 @@ impl Gateway {
         name: &str,
         tool: &Value,
         arguments: &Value,
-    ) -> Result<Option<&'static str>> {
+    ) -> Result<(Option<&'static str>, Value)> {
         // Only a call that would otherwise be authorized is worth a prompt.
         let sha = ReviewStore::definition_sha(tool)?;
         let approved = self.approved()?;
@@ -487,16 +487,20 @@ impl Gateway {
             .iter()
             .any(|item| item["name"] == name && item == tool)
         {
-            return Ok(None);
+            return Ok((None, json!({"outcome":"not_reached"})));
         }
         let Some(reason) = self.store.ask_needed(&self.source, name, tool)? else {
-            return Ok(None);
+            let saved = self.store.ask_saved_grant(&self.source, name, tool)?;
+            return Ok((
+                None,
+                json!({"outcome":if saved { "allowed_version" } else { "not_required" },"reused":saved}),
+            ));
         };
         if self
             .allowed_this_session
             .contains(&(name.to_owned(), sha.clone()))
         {
-            return Ok(None);
+            return Ok((None, json!({"outcome":"allowed_session","reused":true})));
         }
         let id =
             self.store
@@ -520,26 +524,33 @@ impl Gateway {
                 if scope.as_deref() == Some("session") {
                     self.allowed_this_session.insert((name.to_owned(), sha));
                 }
-                Ok(None)
+                Ok((
+                    None,
+                    json!({"outcome": match scope.as_deref() { Some("session") => "allowed_session", Some("version") => "allowed_version", _ => "allowed_once" },"ask_id":id,"reused":false}),
+                ))
             }
             Some(_) => {
-                self.store.record_preflight_denial(
+                self.store.record_preflight_denial_for_tool(
                     &self.source,
                     &self.session,
                     name,
                     "ask_denied",
+                    tool,
+                    json!({"outcome":"denied","ask_id":id}),
                 )?;
-                Ok(Some("ask_denied"))
+                Ok((Some("ask_denied"), json!({"outcome":"denied"})))
             }
             None => {
                 self.store.expire_ask(id, &self.source, name)?;
-                self.store.record_preflight_denial(
+                self.store.record_preflight_denial_for_tool(
                     &self.source,
                     &self.session,
                     name,
                     "ask_expired",
+                    tool,
+                    json!({"outcome":"expired","ask_id":id}),
                 )?;
-                Ok(Some("ask_expired"))
+                Ok((Some("ask_expired"), json!({"outcome":"expired"})))
             }
         }
     }
@@ -560,28 +571,35 @@ impl Gateway {
             return Ok(Err("tool_unavailable"));
         };
         if !callable(tool) || !crate::contracts::valid(&tool["inputSchema"], arguments) {
-            self.store.record_preflight_denial(
+            self.store.record_preflight_denial_for_tool(
                 &self.source,
                 &self.session,
                 name,
                 "input_contract",
+                tool,
+                json!({"outcome":"not_reached"}),
             )?;
             return Ok(Err("input_contract"));
         }
-        if !self
-            .store
-            .check_argument_policy(&self.source, &self.session, name, arguments)?
-        {
+        if !self.store.check_argument_policy_for_tool(
+            &self.source,
+            &self.session,
+            name,
+            arguments,
+            tool,
+        )? {
             return Ok(Err("argument_policy"));
         }
         if self.upstream.contains_secret(arguments)
             || crate::contracts::contains_private_key(&serde_json::to_string(arguments)?)
         {
-            self.store.record_preflight_denial(
+            self.store.record_preflight_denial_for_tool(
                 &self.source,
                 &self.session,
                 name,
                 "credential_in_request",
+                tool,
+                json!({"outcome":"not_reached"}),
             )?;
             return Ok(Err("credential_in_request"));
         }
@@ -590,25 +608,29 @@ impl Gateway {
             .lock()
             .is_ok_and(|taint| taint.hits_any(arguments));
         if reused {
-            self.store.record_preflight_denial(
+            self.store.record_preflight_denial_for_tool(
                 &self.source,
                 &self.session,
                 name,
                 "sensitive_value_reuse",
+                tool,
+                json!({"outcome":"not_reached"}),
             )?;
             return Ok(Err("sensitive_value_reuse"));
         }
-        if let Some(reason) = self.ask_permission(name, tool, arguments).await? {
+        let (denied, prompt) = self.ask_permission(name, tool, arguments).await?;
+        if let Some(reason) = denied {
             return Ok(Err(reason));
         }
         self.upstream.verify()?;
         let output_mode = self.store.output_mode()?;
-        let permit = match self.store.authorize(
+        let permit = match self.store.authorize_with_prompt(
             &self.source,
             &self.session,
             name,
             tool,
             self.model_artifact.as_deref(),
+            prompt,
         ) {
             Ok(permit) => permit,
             Err(error) => {
@@ -618,25 +640,34 @@ impl Gateway {
                 return Err(error);
             }
         };
-        let result = self
+        let response = self
             .upstream
             .request("tools/call", json!({"name":name,"arguments":arguments}))
-            .await
-            .and_then(|result| {
-                let joined = Value::String(
-                    result["content"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|item| item["text"].as_str())
-                        .collect(),
-                );
-                if self.upstream.contains_secret(&result) || self.upstream.contains_secret(&joined)
-                {
-                    return Err(ReviewError("The tool returned a configured credential.").into());
-                }
-                crate::contracts::check_result(result, tool.get("outputSchema"))
-            });
+            .await;
+        let delivery = if response.is_ok()
+            || response
+                .as_ref()
+                .err()
+                .is_some_and(|error| error.is::<crate::delivery::ResponseReceived>())
+        {
+            "response_received"
+        } else {
+            "unknown"
+        };
+        let result = response.and_then(|result| {
+            let joined = Value::String(
+                result["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|item| item["text"].as_str())
+                    .collect(),
+            );
+            if self.upstream.contains_secret(&result) || self.upstream.contains_secret(&joined) {
+                return Err(ReviewError("The tool returned a configured credential.").into());
+            }
+            crate::contracts::check_result(result, tool.get("outputSchema"))
+        });
         match result {
             Ok(mut value) => {
                 let mut flagged = None;
@@ -655,7 +686,7 @@ impl Gateway {
                     }
                 }
                 if blocked {
-                    permit.finish_with_reason(false, Some("output_policy"))?;
+                    permit.finish_with_delivery(false, Some("output_policy"), delivery)?;
                     if let Some(signals) = flagged {
                         self.store.record_tool_event(
                             "output_flagged",
@@ -667,9 +698,10 @@ impl Gateway {
                     return Ok(Err("output_policy"));
                 }
                 let tool_error = value["isError"] == true;
-                permit.finish_with_reason(
+                permit.finish_with_delivery(
                     !tool_error,
                     tool_error.then_some("upstream_reported_error"),
+                    delivery,
                 )?;
                 if let Some(signals) = flagged {
                     self.store.record_tool_event(
@@ -687,7 +719,7 @@ impl Gateway {
                 Ok(Ok(value))
             }
             Err(_) => {
-                permit.finish_with_reason(false, Some("upstream_or_output_failure"))?;
+                permit.finish_with_delivery(false, Some("upstream_or_output_failure"), delivery)?;
                 Ok(Err("upstream_or_output_failure"))
             }
         }
