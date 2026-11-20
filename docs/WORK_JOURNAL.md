@@ -38,6 +38,48 @@ Python compilation and `git diff --check` passed.
 CLI's MCP commands expose configuration and connection status. The live test
 uses that surface and a disposable service.
 
+## 2026-11-20 (late night): owner decisions, recheck of Codex's fixes, first-review view
+
+**Owner decisions**
+- VoiceOver review and a Rune renderer are not wanted. They are closed, not pending.
+  The Rune viewer in `experiments/rune-sentinel/` stays as an experiment and is
+  not part of the product or the DMG.
+
+**Done**
+- Reviewed Codex's commits `19da97a` (UI blocking audit with six screenshots) and
+  `1e3fdf9` (Claude Code check mark fix). The fix is real: my verification accepted
+  only one of the two check mark characters Claude Code prints, so setup could have
+  reported "could not use the gateway" on a Mac whose Claude Code prints the other.
+  The DMG built before this commit has that bug.
+- Acted on the audit's first usability finding. In a review, Purpose and Input
+  contract now open by default, and any field that differs from the baseline opens
+  too. Output contract and safety annotations stay collapsed when unchanged. The
+  browser check asserts this, and fails when the change is removed.
+- That change exposed a keyboard gap the collapsed sections had hidden: a wide
+  schema block can scroll sideways but could not take focus. Definition blocks
+  are now focusable (`tabIndex`), and the accessibility audit passes again.
+
+**Commits:** this entry, the review panel change and the test are in the commit that
+contains this entry; see `git log -- docs/WORK_JOURNAL.md`. Checkpoints reviewed:
+`19da97a`, `1e3fdf9`.
+
+**Failed attempt:** the first run of the change failed the browser check with one
+serious accessibility violation (`scrollable-region-focusable`). Fixed as above.
+
+**Checks (rerun here, with exit codes):** Rust formatting clean; Rust 136 unit tests
+and all integration suites; 4 installer tests plus the Claude policy test, which also
+passed against a real Claude Code 2.1.329 client; desktop 50 unit tests, type check
+and build; Rust-backed browser check passes with zero accessibility violations; shell
+19 tests.
+
+**Not rechecked here:** Codex's reported run against Claude Code 2.1.78 and Codex CLI
+0.154.0. I could not find that Claude Code binary on this Mac.
+
+**Open:** a real install of both system policies and live blocking from fresh client
+sessions (needs `sudo`, so it is for the owner); service-aware desktop controls
+(needs a security design; see `docs/audit/uiux-blocking-2026-11-20/REPORT.md`);
+clearer route labels; signing and notarization; the reviewer study.
+
 ## 2026-11-20 (night, follow-up): real Codex and Claude Code verification
 
 **Done**

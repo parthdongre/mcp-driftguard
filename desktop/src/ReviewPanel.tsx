@@ -20,14 +20,14 @@ function DefinitionColumn({ tool, old, compare, observed }: { tool: ToolDefiniti
     </div>
     {tool ? fields.map(field => {
       const changed = compare !== null && JSON.stringify(tool[field]) !== JSON.stringify(compare[field]);
-      return <Disclosure title={({ description: 'Purpose', inputSchema: 'Input contract', outputSchema: 'Output contract', annotations: 'Safety annotations' })[field] ?? field} className={`definition-field ${changed ? (old ? 'removed' : 'added') : ''}`} key={field} level={4}>
+      return <Disclosure title={({ description: 'Purpose', inputSchema: 'Input contract', outputSchema: 'Output contract', annotations: 'Safety annotations' })[field] ?? field} className={`definition-field ${changed ? (old ? 'removed' : 'added') : ''}`} key={field} level={4} defaultOpen={changed || field === 'description' || field === 'inputSchema'}>
         {changed ? <span className="change-tag">{old ? 'Previous' : 'Changed'}</span> : null}
-        {field === 'inputSchema' && tool['x-driftguard-input-schema'] === 'not-exported' ? <p>The host exported names and descriptions only. A complete input schema was not provided; this import cannot authorize live calls.</p> : field === 'description' ? <p>{displayValue(tool[field])}</p> : <pre>{displayValue(tool[field])}</pre>}
+        {field === 'inputSchema' && tool['x-driftguard-input-schema'] === 'not-exported' ? <p>The host exported names and descriptions only. A complete input schema was not provided; this import cannot authorize live calls.</p> : field === 'description' ? <p>{displayValue(tool[field])}</p> : <pre tabIndex={0}>{displayValue(tool[field])}</pre>}
       </Disclosure>;
     }) : <div className="definition-empty"><Icon name="file" size={28} /><h3>No approved baseline</h3>
       <p>This is a first observation. Review the full definition before trusting this tool.</p></div>}
     {tool ? Object.keys(tool).filter(key => !['name', ...fields].includes(key)).map(key => <Disclosure title={key} className="definition-field" key={key} level={4}>
-      <pre>{displayValue(tool[key])}</pre>
+      <pre tabIndex={0}>{displayValue(tool[key])}</pre>
     </Disclosure>) : null}
   </section>;
 }

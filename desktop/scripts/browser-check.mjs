@@ -161,6 +161,11 @@ async function checkRustConnection(engine) {
     await tab.getByRole('button', { name: 'read_sample · gateway:codex:driftguard-sample', exact: true }).click();
     await tab.getByRole('heading', { name: 'read_sample', exact: true }).waitFor();
     await tab.getByText('Initial baseline', { exact: true }).waitFor();
+    // A reviewer must see what the tool does and what it takes before approving, without opening anything.
+    const openFields = await tab.locator('.definition-column details[open] > summary h4').allInnerTexts();
+    assert.ok(openFields.includes('Purpose') && openFields.includes('Input contract'), `Purpose and input contract open: ${openFields}`);
+    assert.ok(!openFields.includes('Safety annotations'), 'Unchanged annotations stay collapsed');
+    check('A first review shows the purpose and input contract without extra clicks', true);
     await tab.screenshot({ path: fileURLToPath(new URL('blocking-01-pending.png', output)) });
     await tab.getByRole('button', { name: 'Approve version', exact: true }).click();
     await tab.getByRole('button', { name: 'Approve reviewed version', exact: true }).click();
