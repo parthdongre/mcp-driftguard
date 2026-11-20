@@ -20,6 +20,24 @@ paragraph, and commit it with the work it describes.
   the Rust-only direction.
 - Check a command's exit code, not only that its output matched a pattern.
 
+## 2026-11-20 (night, follow-up): repeatable real-client regressions
+
+**Done**
+- Added `rust-version/tests/codex_client_smoke.py` using an isolated Codex
+  app-server thread and a counted, read-only provider. Two approved calls reached
+  the provider. Server stop, shared block and unblock before reapproval each
+  withheld dispatch and retained the expected audit reason.
+- Extended the Claude Code HTTPS smoke to restore the valid credential, stop the
+  temporary gateway and confirm that the CLI reports the configured route as
+  disconnected. Documented both smoke commands in `docs/MANAGED_CODEX.md`.
+
+**Checks:** Codex CLI 0.154.0 and Claude Code 2.1.78 passed their live smoke tests.
+Python compilation and `git diff --check` passed.
+
+**Open:** active system-policy exclusivity and live Claude tool calls. This Claude
+CLI's MCP commands expose configuration and connection status. The live test
+uses that surface and a disposable service.
+
 ## 2026-11-20 (night, follow-up): real Codex and Claude Code verification
 
 **Done**

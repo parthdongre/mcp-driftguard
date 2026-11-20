@@ -214,9 +214,16 @@ if claude:
             (root / "token").write_text(secrets.token_urlsafe(32))
             routes = pilot_bundle.claude_routes(Path(claude), config, extra_env=ca)
             assert not pilot_bundle.connected(routes["driftguard"]), "a wrong credential is refused"
-        finally:
+            (root / "token").write_text(token)
             gateway.terminate()
             gateway.wait(timeout=10)
-    print("Verified a real Claude Code client connects through the generated policy entry.")
+            routes = pilot_bundle.claude_routes(Path(claude), config, extra_env=ca)
+            assert "driftguard" in routes, "Claude Code should still list the configured route"
+            assert not pilot_bundle.connected(routes["driftguard"]), "a stopped gateway is unreachable"
+        finally:
+            if gateway.poll() is None:
+                gateway.terminate()
+                gateway.wait(timeout=10)
+    print("Verified real Claude Code HTTPS connection, authentication, and service-down behavior.")
 
 print("Verified Claude Code policy install, conflict refusal, edit protection and removal.")

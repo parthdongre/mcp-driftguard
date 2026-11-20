@@ -83,6 +83,25 @@ folder, and checks with a real Claude Code client that the generated entry and
 CA setting connect to a real gateway. Exclusive control itself is checked by
 setup on the user's Mac.
 
+## Disposable verification with real clients
+
+Build the debug engine, then run these checks from the repository root. The Codex
+check defaults to the CLI on PATH. Set `DRIFTGUARD_TEST_CODEX` to override it.
+Set `DRIFTGUARD_TEST_CLAUDE` to the installed Claude Code executable to enable
+its live HTTPS checks. Both checks use temporary client profiles.
+
+```sh
+cargo build --locked --manifest-path rust-version/Cargo.toml
+python3 rust-version/tests/codex_client_smoke.py
+DRIFTGUARD_TEST_CLAUDE=/absolute/path/to/claude python3 rust-version/tests/claude_policy_smoke.py
+```
+
+Codex exercises tool invocation, server stop, shared blocking and reapproval.
+The fixture counts upstream calls and verifies the audit chain. Claude Code checks
+HTTPS discovery, certificate trust, credentials and loss of the fixture service.
+Verification of active system policy requires the installed-client acceptance
+checks below.
+
 ## DriftGuard service
 
 The service should run outside Codex under a dedicated service identity.
