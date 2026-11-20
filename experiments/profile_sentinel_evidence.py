@@ -43,6 +43,7 @@ def main():
     parser.add_argument('--schedule', choices=['concurrent', 'round_robin'], default='concurrent')
     parser.add_argument('--seed', type=int, default=17)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--keep-db', type=Path, help='Copy the finished database here for query-plan inspection')
     args = parser.parse_args()
     if args.calls < 1 or args.sessions < 1:
         parser.error('calls and sessions must be positive')
@@ -140,6 +141,10 @@ def main():
             def percentiles(values):
                 return {'p50_ms': statistics.median(values), 'p95_ms': sorted(values)[int((len(values) - 1) * .95)], 'samples': len(values)}
             result = {'engine': engine, 'engine_sha256': hashlib.sha256(Path(engine).read_bytes()).hexdigest(), 'python': platform.python_version(), 'provider_invocations': invocations, 'unexpected_call_failures': 0, 'platform': platform.platform(), 'seed': args.seed, 'sessions': args.sessions, 'schedule': args.schedule, 'elapsed_seconds': elapsed, 'calls_per_second': args.calls / elapsed, 'gateway_round_trip': percentiles(durations), 'detail_with_process_startup': percentiles(details), 'database_bytes': sum(path.stat().st_size for path in Path(root).glob('review.sqlite3*')), 'receipt_available': evidence.get('receipt') is not None, 'audit': audit}
+            if args.keep_db:
+                import shutil
+                args.keep_db.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(db, args.keep_db)
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(json.dumps(result, indent=2) + '\n')
             print(json.dumps(result, indent=2))

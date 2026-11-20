@@ -192,3 +192,33 @@ integration matrix remains a validation follow-up.
 The macOS Tauri app package also builds successfully at
 `desktop/src-tauri/target/release/bundle/macos/MCP DriftGuard Rust.app`.
 Native interactive and VoiceOver review remains pending.
+
+## Release-build measurements, 20 November 2026
+Baseline is commit `14a2378` and the candidate is `e2700ac`, both built with
+`cargo build --release --locked`. Apple silicon Mac, Python provider, seed 17,
+a fresh database per run, runs alternated after a warm-up. These are single-machine
+numbers taken while other applications were open.
+
+| Workload | Baseline | Candidate |
+|---|---|---|
+| 1 session, 1,500 calls, p95 round trip (3 rounds) | 2.36 to 2.47 ms | 2.56 to 2.61 ms |
+| 4 sessions taking turns, 2,000 calls, p95 (3 rounds) | 2.57 to 2.73 ms | 2.83 to 2.98 ms |
+| 4 sessions at the same time, 2,000 calls, p95 (5 rounds) | 24.2 to 26.6 ms | 25.2 ms once, 41.4 to 42.6 ms four times |
+| 100,000 calls, p50 round trip (2 runs) | 2.49 ms, 2.49 ms | 2.77 ms, 2.58 ms |
+| 100,000 calls, selected-call detail p95, including process start | 41.7 and 43.9 ms | 5.3 and 4.8 ms |
+| Database bytes per call | about 1,510 | about 2,100 |
+
+- **Without simultaneous writers** the receipt adds 0.1 to 0.3 ms, which is inside
+  the 1 ms allowance and about 4 to 11% of the p50.
+- **With four sessions writing at once** the candidate's p95 is usually 42 ms
+  against 25 ms. Neither engine uses WAL mode, so a session that finds the
+  database locked waits through SQLite's backoff steps, and a slightly longer
+  write transaction lands on a longer step. This misses the 10% target. Switching
+  the journal mode changes durability behavior for every table, so it was not
+  changed here and needs its own decision.
+- **100,000-call tails are not reliable.** The baseline's own p95 ranged from 2.9
+  to 6.3 ms between runs, so the tail at that size is not a regression claim.
+- **Detail lookup** meets the ≤50 ms target at 100,000 calls. The baseline's
+  detail query was about 8 times slower.
+- **Storage** grows by about 590 bytes per call. No byte budget is set yet.
+- The provider invocation count and the audit chain were checked in every run.

@@ -145,6 +145,19 @@ requests. The gateway prunes call records older than 30 days at startup.
 **Clear call history** removes finished and inactive call records while
 keeping tool reviews and security decisions.
 
+Selecting a call shows its **decision receipt**: the version a person approved,
+the version the call used, whether a person, a rule or a model approved it, how
+a permission prompt was answered, and whether the gateway received a reply from
+the tool's server. A receipt is written when the call is authorized and stays
+as it was, even after you approve a newer version or block the tool later.
+**Current version eligibility** is a separate live check. A received reply means
+the server answered, not that its side effects happened. Calls made before this
+feature, and calls that ended unexpectedly, show what was recorded and say what
+is unavailable. Receipts hold digests, event references and reason codes. They
+exclude arguments, tool output, prompt text, upstream error messages and
+credentials. Clearing call history removes the selectable receipts and keeps
+the security audit events.
+
 Select a managed route to stop its configured server across current and future
 Rust gateway routes in the same workspace. Resuming the server leaves tool
 blocks, quarantines, and version approvals in force. Calls admitted before the
