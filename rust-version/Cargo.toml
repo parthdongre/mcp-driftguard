@@ -36,3 +36,9 @@ security-framework = "3.7.0"
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }
+
+# Tool identity hashes the configured executable on every catalog check. Unoptimized
+# SHA-256 takes seconds on a large binary, which makes debug-build gateways slower than
+# MCP clients' connect timeouts.
+[profile.dev.package.sha2]
+opt-level = 3

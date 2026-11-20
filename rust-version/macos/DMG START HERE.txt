@@ -3,13 +3,14 @@ MCP DriftGuard - evaluation build
 WHAT THIS IS
 DriftGuard sits between your AI coding app and its tools (MCP servers). It lets a tool
 run only after you approve its exact definition, notices when a tool quietly changes,
-can ask you before risky calls, and keeps an unbroken log. Right now it can enforce
-this for Codex. Other apps are watched, not enforced.
+can ask you before risky calls, and keeps an unbroken log. It can enforce this for
+Codex and Claude Code. Other apps are watched, not enforced.
 
 BEFORE YOU START
 - A Mac (Apple silicon or Intel). This build was tested on macOS 27 on Apple silicon only, so
   tell the sender your macOS version and chip if anything fails.
-- Codex installed (the CLI or the desktop app) if you want enforcement. The app alone works without it.
+- Codex (the CLI or the desktop app) and/or Claude Code installed if you want enforcement.
+  The app alone works without them.
 - Your Mac's administrator password. Setup changes system settings.
 
 STEP 1  Install the app
@@ -23,37 +24,42 @@ This build is signed for testing but not by Apple, so macOS blocks the first lau
   c) If it still refuses, run this once in Terminal, then try again:
      xattr -dr com.apple.quarantine "/Applications/MCP DriftGuard Rust.app"
 
-STEP 3  Turn on enforcement for Codex (optional, needs Codex)
-Close Codex. Open "Install DriftGuard.command" from this disk image (use the same
+STEP 3  Turn on enforcement for Codex and Claude Code (optional)
+Close Codex and Claude Code. Open "Install DriftGuard.command" from this disk image (use the same
 right-click > Open the first time). Enter your password when asked. It will:
   - create a hidden service account and a local HTTPS gateway on 127.0.0.1:8443
   - add a certificate and a login credential to your Keychain
   - write /etc/codex/requirements.toml so Codex can only use DriftGuard's gateway
+  - if Claude Code is installed, write its managed MCP policy in
+    /Library/Application Support/ClaudeCode so it too can only use the gateway
   - test one call and undo the policy by itself if the test fails
-Then reopen Codex and ask it to call "pilot-sample - read_sample".
+Then reopen Codex or Claude Code and ask it to call "pilot-sample - read_sample".
 
 STEP 4  Check it, and take it back out whenever you like
   - "Check Setup.command"        shows whether the gateway and policy are active.
-  - "Turn Off Enforcement.command" restores your earlier Codex settings (service stays).
+  - "Turn Off Enforcement.command" restores your earlier Codex settings and removes the
+    Claude Code policy (service stays).
   - "Uninstall DriftGuard.command" removes everything setup added, then you can trash the app.
 
-CONTROLLING TOOLS ON THE CODEX GATEWAY (Terminal; each asks for your password)
+CONTROLLING TOOLS ON THE GATEWAY (Terminal; each asks for your password)
   M=/Library/DriftGuard/manager/driftguard-setup
   sudo $M tools                      list tools and whether each is approved or blocked
   sudo $M approve SERVER TOOL        approve a tool's current version
-  sudo $M block SERVER TOOL          stop Codex from using it right away, in every session
+  sudo $M block SERVER TOOL          stop Codex and Claude Code using it right away
   sudo $M unblock SERVER TOOL        lift a block (you must approve the tool again)
   sudo $M add-https NAME URL         add a remote MCP server (its tools start unapproved)
-A tool you have not approved is hidden from Codex. That is deliberate.
+A tool you have not approved is hidden from Codex and Claude Code. That is deliberate.
 When a tool you approved later changes only its wording, it stays approved. Any new
 capability, such as a new parameter, website or ability to write, waits for you again.
 A reworded description can still slip through, so check "sudo $M tools" now and then.
 
 WHAT TO KNOW
-- While enforcement is on, Codex can use ONLY tools that go through DriftGuard.
-  Codex's own apps and plugins are switched off. That is the point, but it will surprise you.
+- While enforcement is on, Codex and Claude Code can use ONLY MCP tools that go through
+  DriftGuard. Codex's own apps and plugins, and Claude Code's claude.ai connectors, plugin
+  servers and your own MCP servers, are switched off. That is the point, but it will surprise you.
+- Claude Code's built-in tools (Bash, file edits, web fetch) are not MCP tools and still work.
 - Blocks and approvals you make in the desktop app apply to the app's own workspace.
-  For the Codex gateway, use the commands under "CONTROLLING TOOLS ON THE CODEX GATEWAY"
+  For the gateway, use the commands under "CONTROLLING TOOLS ON THE GATEWAY"
   above, or ask the sender.
 - This is an evaluation build. See "EVALUATION LICENSE.txt" and "Evaluation ends.txt".
 - Send back: your chip (Apple silicon or Intel), macOS version, which step failed, and the

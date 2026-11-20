@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage and control local Codex policy and the DriftGuard macOS daemon."""
+"""Stage and control local Codex and Claude Code policy and the DriftGuard macOS daemon."""
 
 import argparse
 import contextlib
@@ -38,6 +38,7 @@ class Paths:
     daemons: Path = Path("/Library/LaunchDaemons")
     owner: int = 0
     group: int = 0
+    claude: Path = Path("/Library/Application Support/ClaudeCode")
 
 
 def protected_directory(path, owner, group, mode=0o755):
@@ -156,6 +157,7 @@ def remove_installation(paths):
     before anything is changed, because deleting the service would leave Codex without
     the gateway its policy requires."""
     root = paths.install
+    disable_claude(paths)
     backup_file = root / "policy-backup.json"
     if backup_file.exists():
         restore(paths, json.loads(backup_file.read_text()))
@@ -342,6 +344,99 @@ def enable(paths, state):
     return catalog_size
 
 
+CLAUDE_SERVER = "driftguard"
+CLAUDE_MCP = "managed-mcp.json"
+CLAUDE_SETTINGS = Path("managed-settings.d") / "50-driftguard.json"
+CA_VARIABLE = "NODE_EXTRA_CA_CERTS"
+
+
+def claude_policy(paths, state):
+    """The two system files that put Claude Code behind the gateway.
+
+    `managed-mcp.json` gives the gateway exclusive control: Claude Code then loads no
+    other MCP server, including project `.mcp.json` servers, plugin servers, servers
+    passed with --mcp-config and the claude.ai connectors it fetches itself. The
+    drop-in settings file tells it to trust the gateway's local CA, and stops mods a
+    user installs from loading, because a mod can add tools outside managed MCP."""
+    root = paths.install
+    servers = {"mcpServers": {CLAUDE_SERVER: {
+        "type": "http", "url": state["url"], "headersHelper": str(root / "codex-headers"),
+    }}}
+    settings = {
+        "env": {CA_VARIABLE: str(root / "ca.pem")},
+        "pluginConfigs": {"cc-plugin-sec-default@builtin": {"options": {"allowManagedModsOnly": True}}},
+    }
+    encode = lambda value: (json.dumps(value, indent=2) + "\n").encode()
+    return {CLAUDE_MCP: encode(servers), str(CLAUDE_SETTINGS): encode(settings)}
+
+
+def claude_conflicts(paths):
+    """Refuse to change a Claude Code policy that someone else manages."""
+    policy = paths.claude
+    if (policy / CLAUDE_MCP).exists() or (policy / CLAUDE_MCP).is_symlink():
+        raise ValueError("Claude Code already has an MCP policy (managed-mcp.json). DriftGuard left it unchanged.")
+    sources = [policy / "managed-settings.json"]
+    if (policy / CLAUDE_SETTINGS.parent).is_dir():
+        sources += sorted((policy / CLAUDE_SETTINGS.parent).glob("*.json"))
+    for source in sources:
+        if source == policy / CLAUDE_SETTINGS or not source.exists():
+            continue
+        regular_file(source, 1024 * 1024, owner=paths.owner)
+        try:
+            settings = json.loads(source.read_text())
+        except ValueError as error:
+            raise ValueError(f"Could not read the Claude Code policy at {source}.") from error
+        if CA_VARIABLE in (settings.get("env") or {}):
+            raise ValueError(f"{source} already sets {CA_VARIABLE}. DriftGuard left the Claude Code policy unchanged.")
+
+
+def enable_claude(paths, state):
+    """Write the Claude Code policy after the gateway passes its preflight."""
+    backup_path = paths.install / "claude-policy-backup.json"
+    if backup_path.exists():
+        raise ValueError("The Claude Code policy is already installed. Check status before proceeding.")
+    catalog_size = endpoint_catalog(paths, state["url"])
+    claude_conflicts(paths)
+    created = [str(directory) for directory in (paths.claude, paths.claude / CLAUDE_SETTINGS.parent)
+               if not directory.exists()]
+    protected_directory(paths.claude, paths.owner, paths.group)
+    protected_directory(paths.claude / CLAUDE_SETTINGS.parent, paths.owner, paths.group)
+    files = claude_policy(paths, state)
+    backup = {"installed": {name: data.decode() for name, data in files.items()}, "created": created}
+    atomic_file(backup_path, json.dumps(backup).encode(), paths.owner, paths.group, 0o600)
+    try:
+        # Trust and settings first, so the exclusive server list never points at an untrusted gateway.
+        for name in (str(CLAUDE_SETTINGS), CLAUDE_MCP):
+            atomic_file(paths.claude / name, files[name], paths.owner, paths.group, 0o644)
+    except Exception:
+        disable_claude(paths)
+        raise
+    return catalog_size
+
+
+def disable_claude(paths):
+    """Remove the Claude Code policy files DriftGuard wrote. Raises before changing anything
+    if either file was edited after it was installed."""
+    backup_path = paths.install / "claude-policy-backup.json"
+    if not backup_path.exists():
+        return False
+    backup = json.loads(backup_path.read_text())
+    for name, installed in backup["installed"].items():
+        path = paths.claude / name
+        if path.exists() or path.is_symlink():
+            regular_file(path, 1024 * 1024, owner=paths.owner)
+            if path.read_text() != installed:
+                raise ValueError(f"{path} changed since activation. Review it before removing DriftGuard's Claude Code policy.")
+    # The server list goes first, so Claude Code is never left trusting a gateway it cannot reach.
+    for name in (CLAUDE_MCP, str(CLAUDE_SETTINGS)):
+        (paths.claude / name).unlink(missing_ok=True)
+    for directory in reversed(backup["created"]):
+        with contextlib.suppress(OSError):
+            Path(directory).rmdir()
+    backup_path.unlink()
+    return True
+
+
 def service_command(paths, state, *args):
     service_user = state["service_user"]
     if pwd.getpwnam(service_user).pw_uid == 0:
@@ -475,7 +570,9 @@ def main():
     upgrade = commands.add_parser("upgrade", help="Replace the engine and restart the managed gateway")
     upgrade.add_argument("--engine", type=Path, required=True)
     commands.add_parser("enable", help="Apply the system Codex policy after the service preflight")
-    commands.add_parser("disable", help="Restore the saved Codex policy and configuration")
+    commands.add_parser("enable-claude", help="Apply the system Claude Code policy after the service preflight")
+    commands.add_parser("disable", help="Restore the saved Codex policy and remove the Claude Code policy")
+    commands.add_parser("disable-claude", help="Remove only the Claude Code policy")
     commands.add_parser("tools", help="List tools on managed routes with their status").add_argument("server", nargs="?")
     for verb, text in (("approve", "Approve the current version of one tool"),
                        ("block", "Block one tool for every Codex session"),
@@ -522,6 +619,7 @@ def main():
             active = launchctl("print", f"system/{LABEL}", check=False).returncode == 0
             print(json.dumps({
                 "service": state, "loaded": active, "policy_backup_saved": installed,
+                "claude_policy_installed": (paths.install / "claude-policy-backup.json").exists(),
                 "effective_client_policy_verified": False,
             }))
         elif options.command == "tools" and state is not None:
@@ -531,11 +629,15 @@ def main():
         elif options.command == "remove":
             remove_installation(paths)
             print("DriftGuard's service, policy changes and files were removed.")
-        elif options.command == "disable":
-            if backup_file.exists():
+        elif options.command in ("disable", "disable-claude"):
+            claude = disable_claude(paths)
+            codex = options.command == "disable" and backup_file.exists()
+            if codex:
                 restore(paths, json.loads(backup_file.read_text()))
                 print("Previous Codex settings restored. Restart both Codex clients.")
-            else:
+            if claude:
+                print("DriftGuard's Claude Code policy removed. Restart Claude Code.")
+            if not codex and not claude:
                 print("No DriftGuard policy is installed.")
         elif state is None:
             raise ValueError("Stage the HTTPS service first.")
@@ -559,6 +661,9 @@ def main():
                            cwd=paths.install, check=True, timeout=60)
         elif options.command in ("routes", "add-https", "check-route", "remove-route"):
             print(json.dumps(manage_routes(paths, state, options)))
+        elif options.command == "enable-claude":
+            checked = enable_claude(paths, state)
+            print(f"Claude Code policy written after checking {checked} gateway tools. Restart Claude Code.")
         else:
             checked = enable(paths, state)
             print(f"System policy written after checking {checked} gateway tools. Restart both Codex clients and verify their routes.")

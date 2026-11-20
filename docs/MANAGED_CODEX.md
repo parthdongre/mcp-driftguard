@@ -39,6 +39,42 @@ The example hostname is a placeholder. This command only generates text.
 Review existing administrator rules and the effective allowlist before
 installation. Merging another allowlist entry would expand the policy.
 
+## Claude Code policy
+
+The same service enforces Claude Code. `driftguard-setup enable-claude` writes
+two files in `/Library/Application Support/ClaudeCode/`, which only an
+administrator can change:
+
+- `managed-mcp.json` lists one server, `driftguard`, at the gateway's HTTPS
+  URL, with the Keychain helper as its `headersHelper`. While this file exists,
+  Claude Code loads no other MCP server: not user or project servers, not
+  plugin servers, not the claude.ai connectors it fetches itself, and not
+  servers passed with `--mcp-config`. `claude mcp add` is refused.
+- `managed-settings.d/50-driftguard.json` sets `NODE_EXTRA_CA_CERTS` to the
+  gateway's local CA, and sets `allowManagedModsOnly` so mods a user installs
+  cannot add tools outside the managed list.
+
+Setup refuses to write either file when Claude Code already has a
+`managed-mcp.json` or another managed settings file sets
+`NODE_EXTRA_CA_CERTS`. It checks Claude Code twice: before the policy, that a
+private test configuration can reach the gateway; after it, that the gateway
+is connected and a directly configured server is not. If the second check
+fails, setup removes the policy again. A problem with Claude Code does not stop
+the Codex setup. `driftguard-setup disable-claude` removes only the Claude
+Code files, `disable` removes both client policies, and full removal takes the
+Claude Code files out before the service. Removal refuses to delete a file that
+was edited after setup wrote it.
+
+What this does not cover: the connectors that the Claude desktop app delivers
+in-process to its own Code sessions (Anthropic documents that no MCP setting
+reaches them), and Claude Code's built-in tools such as Bash and WebFetch,
+which are not MCP tools. Claude Code reads `managed-mcp.json` only from the
+system folder, so the automated test (`rust-version/tests/claude_policy_smoke.py`)
+checks the generated files, conflict refusal and removal in a temporary
+folder, and checks with a real Claude Code client that the generated entry and
+CA setting connect to a real gateway. Exclusive control itself is checked by
+setup on the user's Mac.
+
 ## DriftGuard service
 
 The service should run outside Codex under a dedicated service identity.

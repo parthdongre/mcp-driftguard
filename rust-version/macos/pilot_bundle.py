@@ -352,6 +352,84 @@ def check_codex(binary, url, managed_policy, *, regular_profile=False):
                 client.wait(timeout=3)
 
 
+def claude_binaries():
+    """The Claude Code command, if one is installed for this user."""
+    home = Path.home()
+    for path in [shutil.which("claude"), home / ".local/bin/claude", home / ".claude/local/claude",
+                 Path("/opt/homebrew/bin/claude"), Path("/usr/local/bin/claude")]:
+        if path and os.access(path, os.X_OK):
+            return Path(path)
+    return None
+
+
+def claude_routes(binary, config_dir, *, extra_env=None):
+    """Runs `claude mcp list` with a private configuration folder and returns
+    {server name: status text}. The user's own Claude Code settings are not read or changed."""
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith(("CLAUDE_", "ANTHROPIC_", "NODE_"))}
+    environment.update(CLAUDE_CONFIG_DIR=str(config_dir), **(extra_env or {}))
+    result = subprocess.run([str(binary), "mcp", "list"], cwd=config_dir, env=environment,
+                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+    routes = {}
+    for line in result.stdout.splitlines():
+        name, separator, status = line.partition(": ")
+        if separator and " - " in status and not name.startswith(" "):
+            routes[name.strip()] = status.rsplit(" - ", 1)[1].strip()
+    return routes
+
+
+def connected(status):
+    return status.startswith("\u2714") and "Connected" in status and "fail" not in status.lower()
+
+
+def check_claude(binary, url, managed_policy):
+    """Before the policy: Claude Code can reach the gateway through the Keychain helper.
+    After it: Claude Code connects to the gateway and to nothing else, even when the user's
+    own configuration lists another server."""
+    with tempfile.TemporaryDirectory(prefix="driftguard-claude-check-") as scratch:
+        config = Path(scratch)
+        entry = {"type": "http", "url": url, "headersHelper": str(INSTALL / "codex-headers")}
+        servers = {"driftguard-check" if managed_policy else "driftguard": entry}
+        if managed_policy:
+            # A server the user added directly must not load under the managed policy.
+            servers["direct-pilot"] = {"type": "stdio", "command": str(ENGINE), "args": ["sample-server"]}
+        (config / ".claude.json").write_text(json.dumps({"mcpServers": servers}))
+        extra = {} if managed_policy else {"NODE_EXTRA_CA_CERTS": str(INSTALL / "ca.pem")}
+        routes = claude_routes(binary, config, extra_env=extra)
+    if not connected(routes.get("driftguard", "")):
+        raise ValueError(f"Claude Code could not use the DriftGuard gateway: {routes.get('driftguard', 'not listed')}.")
+    outside = sorted(name for name, status in routes.items() if name != "driftguard" and connected(status))
+    if managed_policy and outside:
+        raise ValueError(f"Claude Code still connects to MCP servers outside DriftGuard: {', '.join(outside)}.")
+
+
+def enable_claude(url, enabled_here):
+    """Puts Claude Code behind the gateway. A problem here is reported and leaves Claude Code
+    as it was; it does not stop the Codex setup."""
+    binary = claude_binaries()
+    if binary is None:
+        return
+    try:
+        install_claude(binary, url, enabled_here)
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError) as error:
+        detail = f"exit {error.returncode}" if isinstance(error, subprocess.CalledProcessError) else error
+        print(f"Claude Code was left unchanged. {detail}", flush=True)
+
+
+def install_claude(binary, url, enabled_here):
+    check_claude(binary, url, False)
+    print("Claude Code can call the staged gateway.", flush=True)
+    if enabled_here:
+        run(CALLER, "--", MANAGER, "enable-claude")
+    try:
+        check_claude(binary, url, True)
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError):
+        if enabled_here:
+            run(CALLER, "--", MANAGER, "disable-claude")
+        raise
+    print("Claude Code verified its managed policy: it loads only the DriftGuard gateway.", flush=True)
+
+
 def user_install(options):
     check_evaluation()
     run(CALLER, "-v")
@@ -370,11 +448,12 @@ def user_install(options):
     if not status.get("loaded") or not status.get("service"):
         raise ValueError("The managed gateway is not running. Check its administrator status.")
     client_credentials()
+    url = status["service"]["url"]
+    enable_claude(url, not status.get("claude_policy_installed"))
     clients = codex_binaries()
     if not clients:
         print("The gateway is staged. Install Codex desktop or CLI and rerun this setup to enable its policy.")
         return
-    url = status["service"]["url"]
     for label, binary in clients:
         check_codex(binary, url, False)
         print(f"{label} can call the staged gateway.", flush=True)
@@ -390,7 +469,7 @@ def user_install(options):
         if enabled_here:
             run(CALLER, "--", MANAGER, "disable")
         raise
-    print("Ready. Quit and reopen Codex so its regular session loads the policy.", flush=True)
+    print("Ready. Quit and reopen Codex and Claude Code so their regular sessions load the policy.", flush=True)
 
 
 def check_setup():
@@ -399,6 +478,15 @@ def check_setup():
         raise ValueError("The managed gateway is not running.")
     policy_active = status["policy_backup_saved"]
     print(f"Gateway running. Codex system policy {'installed' if policy_active else 'inactive'}.", flush=True)
+    claude_active = bool(status.get("claude_policy_installed"))
+    print(f"Claude Code system policy {'installed' if claude_active else 'inactive'}.", flush=True)
+    binary = claude_binaries()
+    if binary is not None:
+        try:
+            check_claude(binary, status["service"]["url"], claude_active)
+            print("Claude Code reached the gateway.", flush=True)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f"Claude Code check failed. {error}", flush=True)
     clients = codex_binaries()
     if not clients:
         print("Install Codex CLI or desktop to test its MCP route.")
