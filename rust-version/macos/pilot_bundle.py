@@ -379,7 +379,7 @@ def claude_routes(binary, config_dir, *, extra_env=None):
 
 
 def connected(status):
-    return status.startswith("\u2714") and "Connected" in status and "fail" not in status.lower()
+    return status.startswith(("\u2713", "\u2714")) and "Connected" in status and "fail" not in status.lower()
 
 
 def check_claude(binary, url, managed_policy):

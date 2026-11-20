@@ -152,6 +152,7 @@ with patch.object(pilot_bundle.subprocess, "run", return_value=SimpleNamespace(s
     routes = pilot_bundle.claude_routes(Path("claude"), Path(tempfile.gettempdir()))
 assert set(routes) == {"driftguard", "other", "slow"}
 assert pilot_bundle.connected(routes["driftguard"])
+assert pilot_bundle.connected("\u2713 Connected")  # Claude Code 2.1.78
 assert not pilot_bundle.connected(routes["other"]) and not pilot_bundle.connected(routes["slow"])
 
 claude = os.environ.get("DRIFTGUARD_TEST_CLAUDE")

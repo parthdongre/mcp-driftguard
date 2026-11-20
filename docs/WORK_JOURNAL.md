@@ -20,6 +20,31 @@ paragraph, and commit it with the work it describes.
   the Rust-only direction.
 - Check a command's exit code, not only that its output matched a pattern.
 
+## 2026-11-20 (night, follow-up): real Codex and Claude Code verification
+
+**Done**
+- Confirmed launchd reports the DriftGuard service running. The Codex requirements
+  and defaults files and the Claude Code managed MCP file are absent on this Mac.
+- Used Codex CLI 0.154.0 with a temporary Codex home and ephemeral app-server
+  thread. A real local Rust gateway hid the pending sample tool, returned its
+  result after approval, withheld the call after a shared block, denied the call
+  after unblocking until reapproval, and returned the sample again after review.
+  The Sentinel denial receipt and audit chain verified.
+- Used Claude Code 2.1.78 with a temporary profile and loopback HTTPS gateway.
+  The generated entry connected with the private CA and valid test credential.
+  Discovery failed without the CA and with a wrong credential.
+- Fixed the Claude health parser to accept both check mark characters used by
+  the client. The regression failed before the change and the live smoke passed
+  after it.
+
+**Checks:** Codex client fixture, Claude live smoke, both policy files through
+installer-to-status verification, Codex installer smoke, and real managed
+command smoke. The managed command smoke covers list, approve, block and unblock.
+
+**Open:** effectiveness of active system policy against a directly configured
+server, installed service outage behavior and a live Claude tool invocation.
+The client runs used disposable profiles, with system state inspected read-only.
+
 ## 2026-11-20 (night): independent recheck of the other agent's checkpoint
 
 **Done**
