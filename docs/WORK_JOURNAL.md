@@ -20,6 +20,43 @@ paragraph, and commit it with the work it describes.
   the Rust-only direction.
 - Check a command's exit code, not only that its output matched a pattern.
 
+## 2026-11-20 (night): independent recheck of the other agent's checkpoint
+
+**Done**
+- Reviewed Codex's checkpoint `3a1d410` (lock retry, `gateway_inactive` status,
+  paired definition view, stricter enforcement status, `AGENTS.md`, journal
+  entries) and reran its checks instead of relying on its reported numbers.
+- Added an installer-to-status round trip to `rust-version/tests/claude_policy_smoke.py`.
+  It installs the Codex and Claude Code policies with the real installer code,
+  lays the files out where the engine reads them, and asks the real engine for
+  `enforcement_status`. The status check became stricter in `3a1d410`, so this
+  guards against the desktop note saying "not enforced" for a policy the installer
+  actually wrote, and against the reverse.
+
+**Commits:** the new test and this entry are committed together; see
+`git log -- docs/WORK_JOURNAL.md`. The checkpoint reviewed is `3a1d410`.
+
+**Failed attempt:** my first mutation check edited the installer in place with
+`sed` and restored it from a backup in the same command. The command ended early,
+the restore never ran, and the installer was left with `CLAUDE_SERVER = "gateway"`.
+I found it with `git status`, restored it with `git checkout`, and reran the checks.
+Mutation checks now change the file with a script, run the test, and restore from
+git in separate steps.
+
+**Checks (rerun here, all with exit codes):** Rust formatting clean; Rust 136 unit
+tests and all integration suites pass; desktop 50 unit tests, type check and build
+pass; Rust-backed browser check passes with zero accessibility violations on every
+audited screen; desktop shell 19 tests pass; all 5 installer tests pass. The round
+trip fails when the installer's server name is changed and when its transport type
+is changed, and passes on the real installer.
+
+**Not rechecked here:** the 100,000-call stress figures and the three-run lock-retry
+comparison are Codex's reported results. I did not repeat them. The native keyboard
+review of the packaged app is Codex's observation, not repeated here.
+
+**Open:** VoiceOver review, Windows and Linux renderer checks, the reviewer study,
+a decision on a Rune renderer, and a real-Mac install of the enforcement policy.
+
 ## 2026-11-20 (evening, follow-up): native keyboard review and offline status
 
 **Done**

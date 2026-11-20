@@ -99,6 +99,50 @@ with tempfile.TemporaryDirectory(prefix="driftguard-claude-policy-") as director
         installer.remove_installation(paths)
     assert not mcp.exists() and not drop_in.exists() and not paths.install.exists()
 
+# The desktop's "System enforcement" note must recognize exactly what the installer writes.
+# Install both policies with the real installer code, copy them to the layout the engine reads
+# under an isolated home, and ask the real engine.
+import shutil  # noqa: E402
+
+with tempfile.TemporaryDirectory(prefix="driftguard-status-roundtrip-") as directory:
+    root = Path(directory)
+    paths = installer.Paths(root / "install", root / "policy", root / "daemons",
+                            os.getuid(), os.getgid(), root / "ClaudeCode")
+    paths.install.mkdir()
+    shutil.copy2(ENGINE, paths.install / "driftguard-rust")
+    state = {"url": "https://127.0.0.1:8443/mcp", "service_user": "fixture-service"}
+
+    def engine_status(home):
+        reply = subprocess.run([ENGINE, "--db", str(home / "status.sqlite3")],
+                               input=json.dumps({"action": "enforcement_status"}), capture_output=True,
+                               text=True, env=dict(os.environ, DRIFTGUARD_HARNESS_HOME=str(home)), check=True)
+        message = json.loads(reply.stdout)
+        assert message["ok"], reply.stdout
+        return message["data"]
+
+    layout = root / "home"
+    layout.mkdir()
+    before = engine_status(layout)
+    assert not before["codex"]["installed"] and not before["claude_code"]["installed"], before
+    with patch.object(installer, "endpoint_catalog", return_value=1):
+        installer.enable(paths, state)
+        installer.enable_claude(paths, state)
+    codex_file = layout / "system/etc/codex/requirements.toml"
+    claude_file = layout / "system/Library/Application Support/ClaudeCode/managed-mcp.json"
+    for target in (codex_file, claude_file):
+        target.parent.mkdir(parents=True)
+    shutil.copy2(paths.policy / "requirements.toml", codex_file)
+    shutil.copy2(paths.claude / installer.CLAUDE_MCP, claude_file)
+    after = engine_status(layout)
+    assert after["codex"] == {"installed": True, "url": state["url"]}, after
+    assert after["claude_code"] == {"installed": True, "url": state["url"]}, after
+    # Removing the policies makes the note disappear.
+    with patch.object(installer, "launchctl"):
+        installer.remove_installation(paths)
+    codex_file.unlink()
+    claude_file.unlink()
+    assert not engine_status(layout)["codex"]["installed"]
+
 # The status parser reads `claude mcp list` output.
 sample = ("Checking MCP server health\u2026\n\n"
           "driftguard: https://127.0.0.1:8443/mcp (HTTP) - \u2714 Connected\n"
