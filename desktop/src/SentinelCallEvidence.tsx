@@ -16,6 +16,7 @@ export interface CallReceipt {
   incomplete?: boolean;
 }
 export interface CallEvidence {
+  definition?: ToolDefinition | null;
   receipt?: CallReceipt | null;
   approved_definition?: ToolDefinition | null;
   current_policy: string;
@@ -24,6 +25,7 @@ const deliveryLabels: Record<string, string> = {
   withheld: 'Withheld before dispatch', response_received: 'Response received', unknown: 'Delivery unknown',
 };
 const eligibilityLabels: Record<string, string> = {
+  gateway_inactive: 'Approved version · gateway not running',
   version_eligible: 'Eligible version', tool_blocked: 'Blocked', server_stopped: 'Server stopped',
   version_quarantined: 'Quarantined version', version_not_approved: 'Version requires approval',
 };
@@ -46,8 +48,16 @@ export function SentinelCallEvidence({ evidence }: { evidence: CallEvidence }) {
         <dt>Human-approved version</dt><dd><code>{receipt.baseline?.sha256 ?? 'Unavailable'}</code></dd>
         <dt>Version evaluated</dt><dd><code>{receipt.observed?.sha256 ?? 'Unavailable'}</code></dd>
       </dl>
-      {evidence.approved_definition ? <details><summary>Human-approved tool definition</summary><pre>{definitionPreview(evidence.approved_definition)}</pre></details> : null}
     </> : <p>Detailed decision evidence unavailable for this call.</p>}
+    {evidence.definition || evidence.approved_definition ? <details>
+      <summary>Compare tool definitions</summary>
+      <div className="sentinel-definition-comparison">
+        <div><h5>Human-approved definition</h5>{evidence.approved_definition
+          ? <pre>{definitionPreview(evidence.approved_definition)}</pre> : <p>Approved definition unavailable.</p>}</div>
+        <div><h5>Definition evaluated</h5>{evidence.definition
+          ? <pre>{definitionPreview(evidence.definition)}</pre> : <p>Evaluated definition unavailable.</p>}</div>
+      </div>
+    </details> : null}
     <h4>Current version eligibility</h4>
     <p>{eligibilityLabels[evidence.current_policy] ?? 'Eligibility unavailable'}</p>
     <p>Request checks, permissions and session checks apply when a new call is made.</p>

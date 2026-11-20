@@ -4,7 +4,7 @@ import { formatTime } from './review-utils';
 import type { AuditEvent, BlockPolicyEvidence, GraphRoute, ToolDefinition } from './types';
 import { Dialog } from './Dialog';
 import './sentinel.css';
-import { SentinelCallEvidence, definitionPreview, type CallEvidence } from './SentinelCallEvidence';
+import { SentinelCallEvidence, type CallEvidence } from './SentinelCallEvidence';
 
 export interface SentinelCall {
   id: number;
@@ -155,7 +155,6 @@ export function Sentinel({ calls, routes, onRefresh }: {
       {evidence?.changes.length ? <details><summary>Recorded changes before this call</summary><ul>
         {evidence.changes.map(event => <li key={event.id}>{event.event.replaceAll('_', ' ')} · {formatTime(event.timestamp)}</li>)}
       </ul></details> : null}
-      {evidence?.definition ? <details><summary>Tool definition at the time</summary><pre>{definitionPreview(evidence.definition)}</pre></details> : null}
       {evidence ? <SentinelCallEvidence evidence={evidence} /> : <p role="status">{error ? 'Decision evidence could not be loaded.' : 'Loading decision evidence…'}</p>}
     </div> : null}
     {confirm ? <Dialog title={confirm === 'clear' ? 'Clear Sentinel call history?' : confirm === 'stop' ? 'Stop this managed MCP server?' : 'Resume this managed MCP server?'} onClose={() => { if (!busy) setConfirm(null); }}>

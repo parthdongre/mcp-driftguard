@@ -20,6 +20,142 @@ paragraph, and commit it with the work it describes.
   the Rust-only direction.
 - Check a command's exit code, not only that its output matched a pattern.
 
+## 2026-11-20 (evening, follow-up): native keyboard review and offline status
+
+**Done**
+- Loaded eight synthetic successful calls into the separate validation store,
+  preserving its preceding database at `/tmp/driftguard-validation-original.sqlite3`.
+  Opened the packaged validation app and inspected the native WebView.
+- Verified graph navigation with Tab/Return, call selection, recorded approval and
+  response evidence, both retained definitions, visible disclosure focus, Space
+  collapse and Return expansion. A first selection timed out; scrolling into view
+  and retrying succeeded. Quit was followed by a process check with no validation
+  process remaining. Regular harness catalog discovery was visible during this
+  launch; the separate identifier isolates the review store.
+- Found and fixed misleading current eligibility. An approved version on an offline
+  gateway now reports `gateway_inactive`, displayed as "Approved version · gateway
+  not running". Historical receipts remain unchanged. The Rust authorizer and call
+  admission checks retain their existing behavior. Rune uses the same label.
+- Engine and UI regressions failed before the change and pass after. The native
+  screenshot predates the label correction, which is covered by these regressions.
+  Recorded the scope in `docs/audit/sentinel-native-interaction.json`.
+
+**Commits:** this entry and the preceding verified follow-ups are included in
+the local checkpoint containing this entry; see `git log -- docs/WORK_JOURNAL.md`.
+
+**Checks:** all 136 Rust unit tests and integration targets pass; all 50 desktop
+unit tests and the production UI build pass; all four Rune runtime tests and its
+formatting check pass. Native observations are listed above. All 50 Rust-backed browser checks pass
+with zero reported accessibility violations; the updated macOS app bundle
+builds successfully (19.19 MiB). Formatting and `git diff --check` pass.
+
+**Open:** VoiceOver audio and end-to-end tasks, Windows/Linux renderer checks,
+long-run fairness/CPU measurement and the reviewer study. Native keyboard and
+rendering observations apply to the separate validation build on this Mac.
+
+## 2026-11-20 (evening): native startup check and paired definition view
+
+**Done**
+- Added a single comparison disclosure showing the human-approved definition and
+  the definition evaluated for a call in paired panels. Panels stack in a narrow
+  window, retain bounded previews and escaped text, and report missing history.
+- Extended the native smoke helper with an explicit compiled app identifier and
+  an isolated harness home. It clears the profile override from the environment.
+- Built a validation app with identifier `io.driftguard.validation.v20261120` and
+  launched it with the smoke helper. The native process initialized its bundled
+  Rust engine and separate SQLite store. The helper stopped the test process.
+- Tightened the smoke-check wording. SQLite creation demonstrates engine startup;
+  it alone cannot prove visible rendering or screen-reader usability.
+
+**Commits:** this follow-up remains uncommitted together with the preceding work.
+
+**Checks:** comparison regression failed before implementation and passes after.
+All 49 desktop unit tests and the UI production build pass. The updated standard
+macOS app bundle rebuilt successfully (19.19 MiB). All 50 Rust-backed
+browser checks pass with zero reported accessibility violations. The browser
+asserts paired wide panels and vertically stacked narrow panels. Native startup
+check passes with the separate validation identifier. Python syntax and
+`git diff --check` pass. Rust engine source was unchanged in this follow-up.
+
+**Open:** VoiceOver, native interactive comparison review, cross-platform renderer
+validation, long-run fairness/CPU profiling and the reviewer study. The validation
+app has its own store in the user Application Support folder; the helper retains
+it, so a repeat isolated run needs a fresh compiled identifier or explicit cleanup.
+
+## 2026-11-20 (late afternoon): 100,000-call stress and policy-status validation
+
+**Done**
+- Completed 100,000 measured successful stdio calls through four simultaneous
+  gateway sessions using the one-millisecond lock retry. The provider received
+  exactly 100,020 calls including warm-ups. No unexpected failures occurred;
+  all 300,075 audit entries verified. The database occupied 214,843,392 bytes.
+- Recorded p95 call latency of 21.99 ms and p95 selected-call detail including
+  process startup of 5.18 ms. Background builds, tests and browser automation
+  overlapped part of this run. Treat these as stress diagnostics on one Mac.
+  Raw results and the binary hash are in `docs/audit/sentinel-stress-100000.json`.
+- Fixed a false-positive enforcement notice. Static status now requires an
+  exclusive DriftGuard server entry, the expected HTTP transport for Claude Code,
+  disabled Codex apps/plugins, and the endpoint validation already used by the
+  policy generator. Credential-bearing URLs and malformed policies produce an
+  inactive status with no URL. Live gateway health still requires a connection.
+- Added a regression covering extra servers, enabled apps, unsupported transport,
+  embedded credentials and token query strings. It failed before the fix and
+  passes after. Updated the browser policy fixture to match the generated policy.
+
+**Commits:** this follow-up and the preceding lock-retry work remain uncommitted.
+
+**Checks:** all 135 Rust unit tests and integration targets pass. Rust-backed
+browser automation passes all 49 checks with zero reported accessibility violations.
+The updated macOS app bundle builds successfully (19.19 MiB). An initial
+suite overlapped a rebuild and invalidated a fixture executable's identity;
+a sequential rerun passed. Formatting and `git diff --check` pass.
+
+**Open:** native interactive and VoiceOver review, Windows/Linux renderer checks,
+reviewer study, Rune adoption, and longer fairness/CPU profiling under contention.
+The stress workload covers successful stdio calls and one machine.
+
+## 2026-11-20 (later afternoon): shorter SQLite lock waits
+
+**Done**
+- Reviewed the other agent's committed Sentinel receipts, HTTP response-evidence
+  fix, performance measurements, and system-enforcement notice through `6026941`.
+- Replaced SQLite's default lock backoff with one-millisecond retries, bounded
+  to 5,000 waits. Operating-system scheduling can add elapsed time beyond the
+  five seconds requested for backoff. Journal mode and transaction boundaries
+  retain their existing behavior.
+- Added a regression test holding a write lock from a second connection. The
+  waiting write returns `DatabaseBusy`, leaves no partial row, and succeeds on
+  a subsequent operation once the lock is released.
+- Saved six raw release-build benchmark results, engine hashes, invocation counts
+  and audit checks in `docs/audit/sentinel-lock-retry.json`. Updated the build plan.
+- Added the repository's `AGENTS.md` instruction to keep this journal current
+  after substantive project work, including incomplete work and failed attempts.
+
+**Commits:** this follow-up is currently uncommitted on `upgrade/two-day-release`.
+The work reviewed above is in `e2700ac`, `a0de83e`, and `6026941`.
+
+**Measured:** three paired runs of 2,000 successful stdio calls through four
+concurrent gateway sessions, on this Mac. Median of run-level p95 latency fell
+from 26.06 ms for the earlier receipt binary to 21.22 ms for the shorter retry,
+a reduction of 18.6%. Every run verified provider invocation counts and the audit
+chain. The earlier comparison binary and new binary are identified by SHA-256 in
+the raw report. These measurements cover this workload and machine.
+
+**Experiment:** a first retry variant increasing waits up to five milliseconds
+recorded 32.64 ms p95 in a 10,000-call smoke run. It was replaced by the fixed
+one-millisecond variant before the three paired comparisons.
+
+**Checks:** full Rust suite passes, with 134 unit tests and all integration
+suites, including the HTTP response/error/timeout tests and stdio/broker evidence
+cases. All 48 desktop unit tests pass. Formatting and `git diff --check` pass.
+The macOS app bundle rebuilt successfully, reported size 19.19 MiB. This
+follow-up did not rerun browser automation or rebuild the DMG.
+
+**Open:** repeat the 100,000-call test against the new retry policy; measure CPU
+and fairness under longer contention; native interactive/VoiceOver review;
+Windows/Linux renderer checks; the reviewer study and Rune adoption decision.
+The app bundle has been built, and native interactive validation remains pending.
+
 ## 2026-11-20 (afternoon): Step 3, enforcement note in the app
 
 **Done**

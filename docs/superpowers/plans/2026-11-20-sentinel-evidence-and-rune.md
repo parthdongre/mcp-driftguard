@@ -222,3 +222,34 @@ numbers taken while other applications were open.
   detail query was about 8 times slower.
 - **Storage** grows by about 590 bytes per call. No byte budget is set yet.
 - The provider invocation count and the audit chain were checked in every run.
+
+## Lock retry follow-up
+
+A one-millisecond SQLite busy handler reduces contention without changing the
+journal mode or transaction boundaries. It allows at most 5,000 waits. Operating
+system scheduling can add time beyond the five seconds requested for backoff.
+
+Three paired release runs with four simultaneous sessions and 2,000 calls each
+measured median p95 of 26.06 ms for the earlier receipt binary and 21.22 ms
+for the shorter retry, a 18.6% reduction. These samples compare
+successful stdio calls and do not establish performance for other transports.
+Every run checked provider invocation counts and the audit chain. Full raw
+measurements and binary hashes are in `docs/audit/sentinel-lock-retry.json`.
+
+The transport integration tests now exercise matching RPC errors, wrong IDs,
+malformed errors, timeout, output filtering and simulated hosted-broker replies.
+The HTTP worker preserves the bounded receipt marker across its thread channel.
+
+## 100,000-call contention follow-up
+
+The short-retry engine completed 100,000 measured calls from four concurrent
+sessions with no unexpected failures, exactly 100,020 provider invocations
+including warm-ups and a verified 300,075-entry audit chain. Selected-call detail
+p95 including process startup was 5.18 ms. Background verification overlapped
+part of the run. Full results are in `docs/audit/sentinel-stress-100000.json`.
+
+The enforcement-status reader now validates the exclusive generated policy shape
+and endpoint before the desktop reports system enforcement. Its regression
+failed on the preceding implementation and passes after the fix. Verification
+passes with 135 Rust unit tests, integration targets, 49 Rust-backed browser
+checks, zero reported accessibility violations and a rebuilt macOS app bundle.

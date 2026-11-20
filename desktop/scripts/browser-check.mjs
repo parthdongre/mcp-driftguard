@@ -112,7 +112,7 @@ async function checkRustConnection(engine) {
     await mkdir(resolve(home, 'system/etc/codex'), { recursive: true });
     await mkdir(resolve(home, 'system/Library/Application Support/ClaudeCode'), { recursive: true });
     await writeFile(resolve(home, 'system/etc/codex/requirements.toml'),
-      `[mcp_servers.driftguard.identity]\nurl = "${policyUrl}"\n`);
+      `[features]\napps = false\nplugins = false\n[mcp_servers.driftguard.identity]\nurl = "${policyUrl}"\n`);
     await writeFile(resolve(home, 'system/Library/Application Support/ClaudeCode/managed-mcp.json'),
       JSON.stringify({ mcpServers: { driftguard: { type: 'http', url: policyUrl } } }));
     await tab.reload();
@@ -270,6 +270,19 @@ async function checkRustConnection(engine) {
     await recorder.getByRole('heading', { name: 'Current version eligibility', exact: true }).waitFor();
     await recorder.getByText('Withheld before dispatch', { exact: false }).waitFor();
     await recorder.getByText('Server stopped', { exact: true }).waitFor();
+    await recorder.getByText('Compare tool definitions', { exact: true }).click();
+    await recorder.getByRole('heading', { name: 'Human-approved definition', exact: true }).waitFor();
+    await recorder.getByRole('heading', { name: 'Definition evaluated', exact: true }).waitFor();
+    const panes = recorder.locator('.sentinel-definition-comparison > div');
+    const wide = await panes.evaluateAll(elements => elements.map(element => ({ x: element.getBoundingClientRect().x, y: element.getBoundingClientRect().y })));
+    assert.ok(wide[1].x > wide[0].x);
+    await tab.setViewportSize({ width: 900, height: 740 });
+    const narrow = await panes.evaluateAll(elements => elements.map(element => ({ x: element.getBoundingClientRect().x, y: element.getBoundingClientRect().y })));
+    assert.equal(narrow[0].x, narrow[1].x);
+    assert.ok(narrow[1].y > narrow[0].y);
+    await auditAccessibility('sentinel-definition-comparison-narrow', tab);
+    await tab.setViewportSize({ width: 1380, height: 900 });
+    check('Sentinel compares retained definitions side by side and stacks them in a narrow window', true);
     await auditAccessibility('sentinel-time-machine', tab);
     await tab.screenshot({ path: fileURLToPath(new URL('sentinel-time-machine.png', output)), fullPage: true });
     await tab.getByRole('button', { name: 'Resume managed server', exact: true }).click();

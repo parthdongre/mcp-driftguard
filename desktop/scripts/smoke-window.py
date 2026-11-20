@@ -1,10 +1,11 @@
-"""Launch the actual packaged WebView and verify its real Python/SQLite startup.
+"""Launch the packaged WebView and verify its bundled engine and SQLite startup.
 
-This proves window/process startup and renderer-triggered engine initialization,
-not manual interaction, screen-reader behavior or visual layout.
+This verifies native process startup and bundled engine store initialization.
+UI interaction, screen-reader behavior and visual layout require separate checks.
 """
 from __future__ import annotations
 
+import argparse
 import base64
 import os
 import sqlite3
@@ -49,11 +50,20 @@ def wait_for_windows_window(process: subprocess.Popen, timeout: float = 15) -> N
 
 
 def main() -> int:
-    executable = Path(sys.argv[1])
-    rust = "--rust" in sys.argv[2:]
-    identifier = IDENTIFIER + ".rust" if rust else IDENTIFIER
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path)
+    parser.add_argument("--rust", action="store_true")
+    parser.add_argument("--identifier", help="Identifier compiled into a disposable validation bundle")
+    args = parser.parse_args()
+    executable = args.executable
+    rust = args.rust
+    identifier = args.identifier or (IDENTIFIER + ".rust" if rust else IDENTIFIER)
+    if not identifier or any(not (part.isascii() and (part.isalnum() or part in ".-_")) for part in identifier) or identifier.startswith("."):
+        parser.error("Choose an application identifier containing letters, digits, dots, hyphens or underscores")
     isolated = tempfile.TemporaryDirectory(prefix="driftguard-native-startup-")
     environment = dict(os.environ)
+    environment["DRIFTGUARD_HARNESS_HOME"] = str(Path(isolated.name) / "harness")
+    environment.pop("DRIFTGUARD_RUST_PROFILE", None)
     if sys.platform.startswith("linux"):
         environment["XDG_DATA_HOME"] = str(Path(isolated.name) / "data")
     if sys.platform == "darwin":
@@ -101,7 +111,7 @@ def main() -> int:
                 raise RuntimeError("The Linux native window was not visible under Xvfb")
         elif os.name == "nt":
             wait_for_windows_window(process)
-        print("Actual packaged WebView startup and renderer-to-engine SQLite initialization passed.")
+        print("Packaged native process and bundled engine SQLite initialization passed.")
     except BaseException:
         print(f"Startup state directory exists: {directory.is_dir()}; database exists: {database.is_file()}", file=sys.stderr)
         if sys.platform.startswith("linux"):

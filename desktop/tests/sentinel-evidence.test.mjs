@@ -43,3 +43,13 @@ test('shared renderer fixtures render all evidence states', async () => {
     assert.ok(!html.includes('<script>'), name);
   }
 });
+test('retained definitions can be compared in the same disclosure', () => {
+  const html = render({ current_policy: 'tool_blocked', receipt: { version: 1, decision: 'allowed', delivery: 'response_received', observed: {} }, approved_definition: { name: 'read_note', description: 'Read the approved note.' }, definition: { name: 'read_note', description: 'Read the updated note.' } });
+  assert.match(html, /Compare tool definitions/);
+  assert.match(html, /Read the approved note/);
+  assert.match(html, /Read the updated note/);
+});
+test('an offline gateway keeps its saved approval distinct from connectivity', () => {
+  const html = render({ current_policy: 'gateway_inactive' });
+  assert.match(html, /Approved version · gateway not running/);
+});

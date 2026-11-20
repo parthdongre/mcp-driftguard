@@ -99,6 +99,7 @@ fn delivery(value: &str) -> &'static str {
 fn eligibility(value: &str) -> &'static str {
     match value {
         "tool_blocked" => "Blocked",
+        "gateway_inactive" => "Approved version · gateway not running",
         "version_eligible" => "Eligible version",
         "server_stopped" => "Server stopped",
         "version_quarantined" => "Quarantined version",

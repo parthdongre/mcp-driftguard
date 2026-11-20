@@ -367,7 +367,16 @@ impl ReviewStore {
             }
         }
         let mut db = Connection::open(path)?;
-        db.busy_timeout(Duration::from_secs(5))?;
+        // SQLite's default backoff reaches 100 ms between lock attempts. Short
+        // waits keep concurrent gateway calls responsive while preserving the
+        // existing budget of five seconds of backoff and journal mode.
+        db.busy_handler(Some(|attempt| {
+            if attempt >= 5000 {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            true
+        }))?;
         let existing_python: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='guard_tools')",
             [],
@@ -457,19 +466,20 @@ impl ReviewStore {
                         EXISTS(SELECT 1 FROM tools t
                             WHERE t.server_id=?1 AND t.tool_name=?2 AND t.sha256=?3
                             AND t.present=1 AND t.status='approved'
-                            AND EXISTS(SELECT 1 FROM gateway_sessions g WHERE g.source=t.server_id
-                                AND julianday(g.heartbeat)>julianday('now','-20 seconds'))
                             AND NOT EXISTS (SELECT 1 FROM quarantines q WHERE q.server_id=t.server_id
                                 AND q.tool_name=t.tool_name AND q.sha256=t.sha256)),
-                        EXISTS(SELECT 1 FROM quarantines WHERE server_id=?1 AND tool_name=?2 AND sha256=?3)",
+                        EXISTS(SELECT 1 FROM quarantines WHERE server_id=?1 AND tool_name=?2 AND sha256=?3),
+                        EXISTS(SELECT 1 FROM gateway_sessions WHERE source=?1
+                            AND julianday(heartbeat)>julianday('now','-20 seconds'))",
                     params![source, tool, digest],
-                    |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?, row.get::<_, bool>(2)?, row.get::<_, bool>(3)?)),
+                    |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?, row.get::<_, bool>(2)?, row.get::<_, bool>(3)?, row.get::<_, bool>(4)?)),
                 )?;
                 let preview = match policy {
-                    (true, _, _, _) => "server_stopped",
-                    (_, true, _, _) => "tool_blocked",
-                    (_, _, true, _) => "version_eligible",
-                    (_, _, _, true) => "version_quarantined",
+                    (true, _, _, _, _) => "server_stopped",
+                    (_, true, _, _, _) => "tool_blocked",
+                    (_, _, _, true, _) => "version_quarantined",
+                    (_, _, true, _, true) => "version_eligible",
+                    (_, _, true, _, false) => "gateway_inactive",
                     _ => "version_not_approved",
                 };
                 let (receipt, approved_definition) = crate::sentinel_evidence::read(&self.0, id)?;
@@ -2832,6 +2842,61 @@ fn event_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lock_retry_eventually_returns_busy_without_a_partial_write() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("review.sqlite");
+        let store = ReviewStore::open(&path)?;
+        let writer = Connection::open(&path)?;
+        writer.execute_batch("BEGIN IMMEDIATE")?;
+        let start = std::time::Instant::now();
+        let error = store
+            .0
+            .execute("INSERT INTO sources VALUES ('blocked', 'fixture')", [])
+            .unwrap_err();
+        assert_eq!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+        assert!(start.elapsed() >= Duration::from_secs(5));
+        writer.execute_batch("ROLLBACK")?;
+        assert_eq!(
+            store.0.query_row(
+                "SELECT count(*) FROM sources WHERE server_id='blocked'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )?,
+            0
+        );
+        store
+            .0
+            .execute("INSERT INTO sources VALUES ('released', 'fixture')", [])?;
+        Ok(())
+    }
+
+    #[test]
+    fn sentinel_retains_approval_when_the_gateway_is_offline() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = ReviewStore::open(&dir.path().join("review.sqlite"))?;
+        let source = "gateway:codex:notes";
+        let tool = note("Read a saved note.");
+        store.observe_gateway(source, "fixture", &[tool.clone()], "one", true, None)?;
+        approve(&mut store, source, "read_note")?;
+        store
+            .authorize(source, "one", "read_note", &tool, None)?
+            .finish(true)?;
+        let before = store.request(&json!({"action":"sentinel_evidence","call_id":1}))?;
+        assert_eq!(before["current_policy"], "version_eligible");
+        store.0.execute(
+            "UPDATE gateway_sessions SET heartbeat='2000-01-01T00:00:00Z' WHERE source=?1",
+            [source],
+        )?;
+        let offline = store.request(&json!({"action":"sentinel_evidence","call_id":1}))?;
+        assert_eq!(offline["current_policy"], "gateway_inactive");
+        assert_eq!(offline["receipt"], before["receipt"]);
+        Ok(())
+    }
 
     #[test]
     fn sentinel_receipt_keeps_the_deciding_versions_after_later_changes() -> Result<()> {

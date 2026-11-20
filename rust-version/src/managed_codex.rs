@@ -117,14 +117,24 @@ fn codex_status(path: &std::path::Path) -> Value {
     let url = read_policy(path)
         .and_then(|text| text.parse::<DocumentMut>().ok())
         .and_then(|document| {
-            document
-                .get("mcp_servers")?
+            let features = document.get("features")?;
+            if features.get("apps")?.as_bool() != Some(false)
+                || features.get("plugins")?.as_bool() != Some(false)
+            {
+                return None;
+            }
+            let servers = document.get("mcp_servers")?.as_table_like()?;
+            if servers.len() != 1 {
+                return None;
+            }
+            servers
                 .get("driftguard")?
                 .get("identity")?
                 .get("url")?
                 .as_str()
                 .map(str::to_owned)
-        });
+        })
+        .filter(|url| policy(&json!(url)).is_ok());
     json!({"installed": url.is_some(), "url": url})
 }
 
@@ -132,10 +142,17 @@ fn claude_status(path: &std::path::Path) -> Value {
     let url = read_policy(path)
         .and_then(|text| crate::input::parse(text.as_bytes()).ok())
         .and_then(|value| {
-            value["mcpServers"]["driftguard"]["url"]
-                .as_str()
-                .map(str::to_owned)
-        });
+            let servers = value.get("mcpServers")?.as_object()?;
+            if servers.len() != 1 {
+                return None;
+            }
+            let gateway = servers.get("driftguard")?;
+            if gateway.get("type")?.as_str()? != "http" {
+                return None;
+            }
+            gateway.get("url")?.as_str().map(str::to_owned)
+        })
+        .filter(|url| policy(&json!(url)).is_ok());
     json!({"installed": url.is_some(), "url": url})
 }
 
@@ -176,6 +193,38 @@ mod tests {
             assert!(policy(&json!(invalid)).is_err());
         }
     }
+    #[test]
+    fn enforcement_status_requires_an_exclusive_valid_gateway_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex = dir.path().join("requirements.toml");
+        let claude = dir.path().join("managed-mcp.json");
+        let url = "https://127.0.0.1:8443/mcp";
+        let generated = policy(&json!(url)).unwrap()["requirements_toml"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        for text in [
+            format!(
+                "{generated}\n[mcp_servers.other.identity]\nurl = \"https://other.test/mcp\"\n"
+            ),
+            generated.replace("apps = false", "apps = true"),
+            generated.replace(url, "https://user:secret@127.0.0.1/mcp"),
+        ] {
+            std::fs::write(&codex, text).unwrap();
+            assert_eq!(codex_status(&codex)["installed"], false);
+        }
+        for servers in [
+            json!({"driftguard":{"type":"http","url":url},"other":{"type":"http","url":"https://other.test/mcp"}}),
+            json!({"driftguard":{"type":"stdio","url":url}}),
+            json!({"driftguard":{"type":"http","url":"https://x.test/mcp?token=secret"}}),
+        ] {
+            std::fs::write(&claude, json!({"mcpServers":servers}).to_string()).unwrap();
+            let status = claude_status(&claude);
+            assert_eq!(status["installed"], false);
+            assert_eq!(status["url"], Value::Null);
+        }
+    }
+
     #[test]
     fn enforcement_status_reads_only_what_the_policy_files_say() {
         let dir = tempfile::tempdir().unwrap();

@@ -146,3 +146,15 @@ systems. Resolve the Linux dependency findings before a Linux production release
 - [unsigned-desktop-preview-windows-latest](https://github.com/parthdongre/mcp-driftguard/actions/runs/39057785978/artifacts/12110560968) — artifact digest `sha256:d68f528ee756cde45355d3eabc23632316f504adee5392d0484ac870a0d0117c`
 - [unsigned-desktop-preview-ubuntu-latest](https://github.com/parthdongre/mcp-driftguard/actions/runs/39057785978/artifacts/12110296761) — artifact digest `sha256:53f6850d5cc95559200aa0c9ffdca96558e1d65e830477092884835f358d352b`
 - [unsigned-desktop-preview-macos-latest](https://github.com/parthdongre/mcp-driftguard/actions/runs/39057785978/artifacts/12109897372) — artifact digest `sha256:aa3faab63a5269f97a9fb802f4e8efe30f4fb19e789e8b198817014eb284b9c0`
+
+## Isolated packaged startup on a development Mac
+
+The native smoke helper accepts `--identifier` for a disposable bundle compiled
+with that identifier. Build using the Rust configuration followed by an inline
+Tauri configuration overriding `identifier` and `productName`. Pass the same
+identifier and `--rust` to `desktop/scripts/smoke-window.py`. The helper sets a
+temporary harness home, clears the profile override and refuses an existing
+review database. It leaves the separate macOS store available for inspection.
+
+This checks process and engine-store initialization. Browser layout checks,
+native interaction and VoiceOver validation provide additional evidence.

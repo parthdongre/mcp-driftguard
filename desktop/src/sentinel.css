@@ -22,3 +22,8 @@
 
 .sentinel-receipt dd { margin: 0 0 12px; overflow-wrap: anywhere; }
 .sentinel-receipt dt { font-weight: 600; }
+
+.sentinel-definition-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 16px; }
+.sentinel-definition-comparison > div { min-width: 0; }
+.sentinel-definition-comparison h5 { font-size: inherit; margin: 12px 0; }
+.sentinel-definition-comparison pre { max-height: 28rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

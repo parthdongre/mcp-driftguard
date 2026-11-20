@@ -1,0 +1,201 @@
+{
+  "workload": "2000 calls, four concurrent gateway sessions, three paired release-build runs",
+  "comparison": "Earlier receipt build versus one-millisecond lock backoff. Successful stdio calls only.",
+  "median_p95_before_ms": 26.05991601012647,
+  "median_p95_after_ms": 21.215541986748576,
+  "relative_reduction": 0.18589369288433044,
+  "runs": [
+    {
+      "before": {
+        "engine": "/private/tmp/sentinel-candidate-engine",
+        "engine_sha256": "77b841c53a75623c0b9b185b1ab34aedd903b343695d2b85900eed4531b7740e",
+        "python": "3.12.14",
+        "provider_invocations": 2020,
+        "unexpected_call_failures": 0,
+        "platform": "macOS-27.2.1-arm64-arm-64bit",
+        "seed": 17,
+        "sessions": 4,
+        "schedule": "concurrent",
+        "elapsed_seconds": 3.9987849589670077,
+        "calls_per_second": 500.1519262782896,
+        "gateway_round_trip": {
+          "p50_ms": 2.008146489970386,
+          "p95_ms": 24.543749983422458,
+          "samples": 2000
+        },
+        "detail_with_process_startup": {
+          "p50_ms": 5.033396009821445,
+          "p95_ms": 9.780708001926541,
+          "samples": 20
+        },
+        "database_bytes": 4493312,
+        "receipt_available": true,
+        "audit": {
+          "before_chain_started": 0,
+          "chained": 6075,
+          "head": "8ac6abe06427018dfa41e9a6961d9269de880c7148dba2c8ac60911b60a57c16",
+          "ok": true
+        }
+      },
+      "retry": {
+        "engine": "/private/tmp/sentinel-short-retry-engine",
+        "engine_sha256": "78a550a77cabcc0060e9df0a8d361eab952e8c3ac5e13a1bde5c040d55d4b8c2",
+        "python": "3.12.14",
+        "provider_invocations": 2020,
+        "unexpected_call_failures": 0,
+        "platform": "macOS-27.2.1-arm64-arm-64bit",
+        "seed": 17,
+        "sessions": 4,
+        "schedule": "concurrent",
+        "elapsed_seconds": 4.211616624961607,
+        "calls_per_second": 474.8770313390602,
+        "gateway_round_trip": {
+          "p50_ms": 7.0998125011101365,
+          "p95_ms": 18.715083017013967,
+          "samples": 2000
+        },
+        "detail_with_process_startup": {
+          "p50_ms": 4.741562530398369,
+          "p95_ms": 4.995916970074177,
+          "samples": 20
+        },
+        "database_bytes": 4558848,
+        "receipt_available": true,
+        "audit": {
+          "before_chain_started": 0,
+          "chained": 6075,
+          "head": "b8c349911ed191e0c1fab5559ac5e1952a117c383b22757656e43f915be76123",
+          "ok": true
+        }
+      }
+    },
+    {
+      "before": {
+        "engine": "/private/tmp/sentinel-candidate-engine",
+        "engine_sha256": "77b841c53a75623c0b9b185b1ab34aedd903b343695d2b85900eed4531b7740e",
+        "python": "3.12.14",
+        "provider_invocations": 2020,
+        "unexpected_call_failures": 0,
+        "platform": "macOS-27.2.1-arm64-arm-64bit",
+        "seed": 17,
+        "sessions": 4,
+        "schedule": "concurrent",
+        "elapsed_seconds": 4.5629900000058115,
+        "calls_per_second": 438.30909118745666,
+        "gateway_round_trip": {
+          "p50_ms": 2.2548125125467777,
+          "p95_ms": 27.86912501323968,
+          "samples": 2000
+        },
+        "detail_with_process_startup": {
+          "p50_ms": 4.700437508290634,
+          "p95_ms": 5.0497500342316926,
+          "samples": 20
+        },
+        "database_bytes": 4493312,
+        "receipt_available": true,
+        "audit": {
+          "before_chain_started": 0,
+          "chained": 6075,
+          "head": "e464aa5c5663a53836a2bd30929c9b0d8293fb2bfb3876801ad99f8eab3a7f9b",
+          "ok": true
+        }
+      },
+      "retry": {
+        "engine": "/private/tmp/sentinel-short-retry-engine",
+        "engine_sha256": "78a550a77cabcc0060e9df0a8d361eab952e8c3ac5e13a1bde5c040d55d4b8c2",
+        "python": "3.12.14",
+        "provider_invocations": 2020,
+        "unexpected_call_failures": 0,
+        "platform": "macOS-27.2.1-arm64-arm-64bit",
+        "seed": 17,
+        "sessions": 4,
+        "schedule": "concurrent",
+        "elapsed_seconds": 4.528568415960763,
+        "calls_per_second": 441.6406723482587,
+        "gateway_round_trip": {
+          "p50_ms": 7.2681249876040965,
+          "p95_ms": 21.627667010761797,
+          "samples": 2000
+        },
+        "detail_with_process_startup": {
+          "p50_ms": 6.2734794919379056,
+          "p95_ms": 9.290457994211465,
+          "samples": 20
+        },
+        "database_bytes": 4562944,
+        "receipt_available": true,
+        "audit": {
+          "before_chain_started": 0,
+          "chained": 6075,
+          "head": "8f4e09714eb1fc1b26f5fb4396b4cd256e5537d614429b305bccc5666e29ddf1",
+          "ok": true
+        }
+      }
+    },
+    {
+      "before": {
+        "engine": "/private/tmp/sentinel-candidate-engine",
+        "engine_sha256": "77b841c53a75623c0b9b185b1ab34aedd903b343695d2b85900eed4531b7740e",
+        "python": "3.12.14",
+        "provider_invocations": 2020,
+        "unexpected_call_failures": 0,
+        "platform": "macOS-27.2.1-arm64-arm-64bit",
+        "seed": 17,
+        "sessions": 4,
+        "schedule": "concurrent",
+        "elapsed_seconds": 4.356128291983623,
+        "calls_per_second": 459.1233007715832,
+        "gateway_round_trip": {
+          "p50_ms": 2.1026040194556117,
+          "p95_ms": 26.05991601012647,
+          "samples": 2000
+        },
+        "detail_with_process_startup": {
+          "p50_ms": 4.690271016443148,
+          "p95_ms": 4.9642079975456,
+          "samples": 20
+        },
+        "database_bytes": 4497408,
+        "receipt_available": true,
+        "audit": {
+          "before_chain_started": 0,
+          "chained": 6075,
+          "head": "da8735683c6f20c8f8f7c3fc7ec6222658f890aa65d5c8a6e3948c2a45dc31e2",
+          "ok": true
+        }
+      },
+      "retry": {
+        "engine": "/private/tmp/sentinel-short-retry-engine",
+        "engine_sha256": "78a550a77cabcc0060e9df0a8d361eab952e8c3ac5e13a1bde5c040d55d4b8c2",
+        "python": "3.12.14",
+        "provider_invocations": 2020,
+        "unexpected_call_failures": 0,
+        "platform": "macOS-27.2.1-arm64-arm-64bit",
+        "seed": 17,
+        "sessions": 4,
+        "schedule": "concurrent",
+        "elapsed_seconds": 4.511054708040319,
+        "calls_per_second": 443.3552970296019,
+        "gateway_round_trip": {
+          "p50_ms": 7.1897915040608495,
+          "p95_ms": 21.215541986748576,
+          "samples": 2000
+        },
+        "detail_with_process_startup": {
+          "p50_ms": 4.752395529067144,
+          "p95_ms": 5.020459007937461,
+          "samples": 20
+        },
+        "database_bytes": 4542464,
+        "receipt_available": true,
+        "audit": {
+          "before_chain_started": 0,
+          "chained": 6075,
+          "head": "f1ad767a807d7dd1a5fc793bb6835b2384e8511d72e9ee0a47fae716a0ebd19a",
+          "ok": true
+        }
+      }
+    }
+  ]
+}

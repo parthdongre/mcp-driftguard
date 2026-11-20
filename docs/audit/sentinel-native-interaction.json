@@ -1,0 +1,24 @@
+{
+  "date": "2026-11-20",
+  "platform": "macOS",
+  "application_identifier": "io.driftguard.validation.v20261120",
+  "data": "Eight synthetic successful read_note calls, including five warm-ups, loaded into the separate validation store after backing up that store.",
+  "verified": [
+    "Native graph navigation by Tab and Return",
+    "Call selection in native WebView",
+    "Recorded approval source, digest and response received displayed",
+    "Paired retained definitions visibly rendered",
+    "Space collapsed the comparison disclosure",
+    "Return expanded the comparison disclosure",
+    "Focused disclosure had visible focus indication",
+    "Validation process absent after Quit, confirmed by process inventory"
+  ],
+  "finding": "An offline gateway was reported as version_not_approved even when the recorded version remained approved. Added gateway_inactive and regression checks preserving the receipt.",
+  "limitations": [
+    "VoiceOver audio and task completion remain untested",
+    "Windows and Linux remain untested",
+    "Native selection initially timed out and succeeded after scrolling",
+    "Regular harness catalog discovery was visible during interactive launch; only the validation review store was separate",
+    "Corrected offline label is verified by engine/UI regressions; native screenshot predates that correction"
+  ]
+}

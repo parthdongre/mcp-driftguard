@@ -1,0 +1,32 @@
+{
+  "engine": "/private/tmp/sentinel-stress-engine",
+  "engine_sha256": "78a550a77cabcc0060e9df0a8d361eab952e8c3ac5e13a1bde5c040d55d4b8c2",
+  "python": "3.12.14",
+  "provider_invocations": 100020,
+  "unexpected_call_failures": 0,
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "seed": 17,
+  "sessions": 4,
+  "schedule": "concurrent",
+  "elapsed_seconds": 229.83736379200127,
+  "calls_per_second": 435.09026709207393,
+  "gateway_round_trip": {
+    "p50_ms": 7.2109170141629875,
+    "p95_ms": 21.985083003528416,
+    "samples": 100000
+  },
+  "detail_with_process_startup": {
+    "p50_ms": 4.814645479200408,
+    "p95_ms": 5.181375017855316,
+    "samples": 20
+  },
+  "database_bytes": 214843392,
+  "receipt_available": true,
+  "audit": {
+    "before_chain_started": 0,
+    "chained": 300075,
+    "head": "27e6b73c806d2c54822a1bf2913e4b872e2e8c030343c70ed7ab093372d95ff8",
+    "ok": true
+  },
+  "measurement_context": "Single Mac. Background Rust builds, tests and browser automation overlapped part of this stress run. Latencies describe this run and are not a controlled baseline comparison."
+}
