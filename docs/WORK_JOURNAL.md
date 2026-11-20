@@ -72,6 +72,24 @@ passed against a real Claude Code 2.1.329 client; desktop 50 unit tests, type ch
 and build; Rust-backed browser check passes with zero accessibility violations; shell
 19 tests.
 
+**Also reviewed:** Codex's later commit `1ca9aec` (repeatable real-client tests). I
+ran its new `codex_client_smoke.py` against the Codex client on this Mac: approval,
+server stop, tool block, reapproval, provider call count and audit chain all pass.
+It uses a temporary Codex home and does not touch system policy.
+
+**DMG:** rebuilt from the commit above, so it includes the check mark fix and the
+first-review view. The Desktop copy's checksum starts `39028704`; the previous copy
+is at `/tmp/MCP-DriftGuard-Evaluation.v4.dmg`. It passed the image, signature and
+Intel plus Apple silicon checks. I confirmed the fix is inside the packaged setup:
+I extracted its `pilot_bundle` bytecode and called `connected()`, which returns True
+for both check mark characters and False for a failed connection and for
+"tools fetch failed". Not tested: an install on a real Mac.
+
+**Correction:** my first attempt to confirm the fix searched the bundle's bytes for
+the check mark characters, found none, and printed "files with fix: 0". That proved
+nothing, because PyInstaller stores the code compressed. I did not report it as a
+pass or a fail; the extraction above is the actual check.
+
 **Not rechecked here:** Codex's reported run against Claude Code 2.1.78 and Codex CLI
 0.154.0. I could not find that Claude Code binary on this Mac.
 
