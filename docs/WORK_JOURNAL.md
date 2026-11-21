@@ -20,6 +20,13 @@ paragraph, and commit it with the work it describes.
   the Rust-only direction.
 - Check a command's exit code, not only that its output matched a pattern.
 
+## 2026-11-21: consolidated project status
+
+- Added [PROJECT_STATUS.md](PROJECT_STATUS.md) with completed engineering,
+  recorded checks, owner decisions, and prioritized product and research work.
+- Cross-checked the journal and Git history through `4086b1a`. This was a
+  documentation update based on recorded evidence.
+
 ## 2026-11-20 (night, follow-up): Claude Code tool execution and recovery
 
 **Done**
