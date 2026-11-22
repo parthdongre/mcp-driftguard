@@ -1,0 +1,5 @@
+numpy>=1.24.0
+# To run with ONNX Runtime (lightweight, recommended):
+onnxruntime>=1.16.0
+# OR to run with PyTorch:
+# torch>=2.0.0

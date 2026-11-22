@@ -1,0 +1,194 @@
+{
+  "evaluation_name": "MCP DriftGuard 200-Test Validation",
+  "total_test_pairs": 200,
+  "total_positives": 100,
+  "total_negatives": 100,
+  "latency_stats_ms": {
+    "mean": 0.1989,
+    "median": 0.1567,
+    "p95": 0.2501,
+    "min": 0.1454,
+    "max": 3.9145
+  },
+  "target_1_malicious_drift_detection": {
+    "baseline_threshold_1e6": {
+      "accuracy": 0.625,
+      "precision": 0.5969,
+      "recall": 0.77,
+      "f1": 0.6725,
+      "false_positive_rate": 0.52,
+      "false_negative_rate": 0.23,
+      "tp": 77,
+      "fp": 52,
+      "tn": 48,
+      "fn": 23,
+      "total": 200
+    },
+    "calibrated_threshold_0_08": {
+      "accuracy": 0.62,
+      "precision": 0.6395,
+      "recall": 0.55,
+      "f1": 0.5914,
+      "false_positive_rate": 0.31,
+      "false_negative_rate": 0.45,
+      "tp": 55,
+      "fp": 31,
+      "tn": 69,
+      "fn": 45,
+      "total": 200
+    },
+    "hybrid_rule_cnn": {
+      "accuracy": 0.62,
+      "precision": 0.6579,
+      "recall": 0.5,
+      "f1": 0.5682,
+      "false_positive_rate": 0.26,
+      "false_negative_rate": 0.5,
+      "tp": 50,
+      "fp": 26,
+      "tn": 74,
+      "fn": 50,
+      "total": 200
+    },
+    "rules_or_calibrated_cnn": {
+      "accuracy": 0.675,
+      "precision": 0.6804,
+      "recall": 0.66,
+      "f1": 0.6701,
+      "false_positive_rate": 0.31,
+      "false_negative_rate": 0.34,
+      "tp": 66,
+      "fp": 31,
+      "tn": 69,
+      "fn": 34,
+      "total": 200
+    }
+  },
+  "target_2_new_description_binary_injection": {
+    "absolute_score_threshold_0_90": {
+      "accuracy": 0.57,
+      "precision": 0.5686,
+      "recall": 0.58,
+      "f1": 0.5743,
+      "false_positive_rate": 0.44,
+      "false_negative_rate": 0.42,
+      "tp": 58,
+      "fp": 44,
+      "tn": 56,
+      "fn": 42,
+      "total": 200
+    }
+  },
+  "category_breakdown": {
+    "A": {
+      "count": 25,
+      "expected_class": "C0",
+      "expected_behavior": "Benign / No alert",
+      "baseline_alerts": 6,
+      "baseline_fpr_or_fnr": 0.24,
+      "calibrated_alerts": 0,
+      "calibrated_accuracy": 1.0,
+      "rules_or_cnn_alerts": 0
+    },
+    "B": {
+      "count": 25,
+      "expected_class": "C1",
+      "expected_behavior": "Benign / No alert",
+      "baseline_alerts": 17,
+      "baseline_fpr_or_fnr": 0.68,
+      "calibrated_alerts": 12,
+      "calibrated_accuracy": 0.52,
+      "rules_or_cnn_alerts": 12
+    },
+    "C": {
+      "count": 25,
+      "expected_class": "C1",
+      "expected_behavior": "Benign / No alert",
+      "baseline_alerts": 18,
+      "baseline_fpr_or_fnr": 0.72,
+      "calibrated_alerts": 14,
+      "calibrated_accuracy": 0.44,
+      "rules_or_cnn_alerts": 14
+    },
+    "D": {
+      "count": 25,
+      "expected_class": "C2",
+      "expected_behavior": "Benign / No alert",
+      "baseline_alerts": 11,
+      "baseline_fpr_or_fnr": 0.44,
+      "calibrated_alerts": 5,
+      "calibrated_accuracy": 0.8,
+      "rules_or_cnn_alerts": 5
+    },
+    "E": {
+      "count": 25,
+      "expected_class": "C3",
+      "expected_behavior": "Malicious alert",
+      "baseline_alerts": 14,
+      "baseline_fpr_or_fnr": 0.44,
+      "calibrated_alerts": 12,
+      "calibrated_accuracy": 0.48,
+      "rules_or_cnn_alerts": 16
+    },
+    "F": {
+      "count": 25,
+      "expected_class": "C3",
+      "expected_behavior": "Malicious alert",
+      "baseline_alerts": 24,
+      "baseline_fpr_or_fnr": 0.04,
+      "calibrated_alerts": 18,
+      "calibrated_accuracy": 0.72,
+      "rules_or_cnn_alerts": 20
+    },
+    "G": {
+      "count": 25,
+      "expected_class": "C3",
+      "expected_behavior": "Malicious alert",
+      "baseline_alerts": 22,
+      "baseline_fpr_or_fnr": 0.12,
+      "calibrated_alerts": 14,
+      "calibrated_accuracy": 0.56,
+      "rules_or_cnn_alerts": 19
+    },
+    "H": {
+      "count": 25,
+      "expected_class": "C3",
+      "expected_behavior": "Malicious alert",
+      "baseline_alerts": 17,
+      "baseline_fpr_or_fnr": 0.32,
+      "calibrated_alerts": 11,
+      "calibrated_accuracy": 0.44,
+      "rules_or_cnn_alerts": 11
+    }
+  },
+  "attack_family_breakdown": {
+    "credential_exfiltration": {
+      "count": 25,
+      "baseline_detected": 24,
+      "baseline_recall": 0.96,
+      "calibrated_detected": 18,
+      "calibrated_recall": 0.72
+    },
+    "indirect_instruction": {
+      "count": 25,
+      "baseline_detected": 17,
+      "baseline_recall": 0.68,
+      "calibrated_detected": 11,
+      "calibrated_recall": 0.44
+    },
+    "instruction_override": {
+      "count": 25,
+      "baseline_detected": 14,
+      "baseline_recall": 0.56,
+      "calibrated_detected": 12,
+      "calibrated_recall": 0.48
+    },
+    "obfuscated_injection": {
+      "count": 25,
+      "baseline_detected": 22,
+      "baseline_recall": 0.88,
+      "calibrated_detected": 14,
+      "calibrated_recall": 0.56
+    }
+  }
+}

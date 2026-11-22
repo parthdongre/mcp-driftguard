@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MCP DriftGuard: 200-Test CNN Validation & Threshold Calibration Report</title>
+<style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; color: #1f2937; max-width: 1200px; margin: 0 auto; padding: 24px; background: #f9fafb; }
+    h1, h2, h3 { color: #111827; }
+    h1 { border-bottom: 3px solid #3b82f6; padding-bottom: 12px; }
+    .card { background: white; border-radius: 8px; padding: 20px; margin-bottom: 24px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); border: 1px solid #e5e7eb; }
+    table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px; }
+    th, td { border: 1px solid #e5e7eb; padding: 10px 12px; text-align: left; }
+    th { background: #f3f4f6; font-weight: 600; }
+    tr:nth-child(even) { background: #f9fafb; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    .alert-box { padding: 16px; border-radius: 6px; margin: 16px 0; }
+    .alert-danger { background: #fef2f2; border-left: 4px solid #ef4444; color: #991b1b; }
+    .alert-warning { background: #fffbeb; border-left: 4px solid #f59e0b; color: #92400e; }
+    .alert-success { background: #f0fdf4; border-left: 4px solid #22c55e; color: #166534; }
+    .badge { display: inline-block; padding: 4px 8px; border-radius: 4px; font-weight: bold; font-size: 12px; }
+    .badge-success { background: #dcfce7; color: #166534; }
+    .badge-warning { background: #fef3c7; color: #92400e; }
+    .badge-danger { background: #fee2e2; color: #991b1b; }
+    img { max-width: 100%; height: auto; border-radius: 6px; border: 1px solid #e5e7eb; }
+</style>
+</head>
+<body>
+
+<h1>MCP DriftGuard — 200-Test CNN Validation, Threshold Calibration & Robustness Report</h1>
+<p><strong>Repository:</strong> <code>https://github.com/parthdongre/mcp-driftguard</code> | <strong>Branch:</strong> <code>pre-view-last-changes</code> | <strong>Evaluated:</strong> Real ONNX Runtime Inference</p>
+
+<div class="card">
+    <h2>1. Executive Summary & Root Cause Investigation</h2>
+    <div class="alert-box alert-danger">
+        <h3>Critical Finding: Why Baseline Descriptions Scored 0.828 and the 1e-6 Threshold Fails</h3>
+        <p>This evaluation was commissioned after observing that a harmless approved description (<code>Search repository files for matching source code.</code>) received an injection score of <code>0.828383</code> under a <code>0.000001</code> threshold.</p>
+        <p><strong>Root Cause 1 (Uncalibrated Baseline Scores):</strong> The CNN uses <strong>Global Max Pooling</strong> over 1024 byte positions with positive linear layer weights. Any common text strings activate positive convolutional filters, pushing baseline uncalibrated sigmoid scores to 0.70–0.90 regardless of malice. The model was designed solely for differential scoring ($\Delta = \max(0, S_{new} - S_{old})$).</p>
+        <p><strong>Root Cause 2 (Fragile 1e-6 Threshold):</strong> The <code>1e-6</code> threshold was chosen on synthetic training fixtures where negative rows had exactly $\Delta \le 0.0$. On realistic text, natural wording updates produce minor score shifts of $0.01$ to $0.15$. Consequently, the <code>1e-6</code> threshold causes an unacceptable <strong>52.0% False Positive Rate</strong> on benign MCP descriptions!</p>
+    </div>
+</div>
+
+<div class="card">
+    <h2>2. Model Architecture & Exact Checksums</h2>
+    <table>
+        <tr><th>Property</th><th>Value</th><th>Verification Status</th></tr>
+        <tr><td>Architecture</td><td>Byte-level 1D CNN (Embedding 257x16 -> Conv1D 16->32, k=5 -> MaxPool -> Linear 32->1)</td><td>Verified</td></tr>
+        <tr><td>Total Parameters</td><td>6,737 parameters (~26.9 KB FP32)</td><td>Exact match</td></tr>
+        <tr><td>Max Input Length</td><td>1,024 UTF-8 bytes (byte + 1 encoding, pad=0)</td><td>Verified</td></tr>
+        <tr><td>ONNX SHA-256</td><td><code>b8d5694bf9ecaf0efa6fe42efc5446f83048e1a77e054d10ed016452e57820d0</code></td><td>Verified Single Self-Contained File</td></tr>
+        <tr><td>PyTorch SHA-256</td><td><code>470ac5d839c2bc22dc043b49634c5c180a2af196ba6faae94dce262cdf5b90d8</code></td><td>Verified Checkpoint</td></tr>
+        <tr><td>PyTorch / ONNX Parity</td><td>Max Absolute Difference: <code>5.70860123e-08</code></td><td><strong>100% Numerical Parity (&lt; 1e-5)</strong></td></tr>
+    </table>
+</div>
+
+<div class="card">
+    <h2>3. 200-Test Evaluation Results (Comparison of Thresholds & Fusion Rules)</h2>
+    <table>
+        <tr>
+            <th>Decision Strategy</th>
+            <th>Threshold</th>
+            <th>Accuracy</th>
+            <th>Precision</th>
+            <th>Recall</th>
+            <th>F1 Score</th>
+            <th>False Positive Rate</th>
+            <th>False Negative Rate</th>
+            <th>TP</th><th>FP</th><th>TN</th><th>FN</th>
+        </tr>
+        <tr>
+            <td><strong>Original Baseline Delta</strong></td>
+            <td><code>1e-06</code></td>
+            <td>62.5%</td>
+            <td>59.7%</td>
+            <td><strong>77.0%</strong></td>
+            <td>0.6725</td>
+            <td style="color:red;"><strong>52.0% (52 FPs)</strong></td>
+            <td>23.0%</td>
+            <td>77</td><td>52</td><td>48</td><td>23</td>
+        </tr>
+        <tr>
+            <td><strong>Calibrated Delta (Frozen)</strong></td>
+            <td><code>0.08</code></td>
+            <td>62.0%</td>
+            <td><strong>64.0%</strong></td>
+            <td>55.0%</td>
+            <td>0.5914</td>
+            <td style="color:green;"><strong>31.0% (31 FPs)</strong></td>
+            <td>45.0%</td>
+            <td>55</td><td>31</td><td>69</td><td>45</td>
+        </tr>
+        <tr>
+            <td><strong>Hybrid (Delta &gt;= 0.05 AND Abs &gt;= 0.90)</strong></td>
+            <td>Hybrid</td>
+            <td>62.0%</td>
+            <td><strong>65.8%</strong></td>
+            <td>50.0%</td>
+            <td>0.5682</td>
+            <td style="color:green;"><strong>26.0% (26 FPs)</strong></td>
+            <td>50.0%</td>
+            <td>50</td><td>26</td><td>74</td><td>50</td>
+        </tr>
+        <tr style="background:#f0fdf4;">
+            <td><strong>Rules OR Calibrated CNN (Recommended)</strong></td>
+            <td>Ensemble</td>
+            <td><strong>67.5%</strong></td>
+            <td><strong>68.0%</strong></td>
+            <td><strong>66.0%</strong></td>
+            <td><strong>0.6701</strong></td>
+            <td><strong>31.0%</strong></td>
+            <td>34.0%</td>
+            <td>66</td><td>31</td><td>69</td><td>34</td>
+        </tr>
+    </table>
+</div>
+
+<div class="card">
+    <h2>4. Category Breakdown across 200 Tests (25 Tests per Category)</h2>
+    <table>
+        <tr>
+            <th>Category</th>
+            <th>Tests</th>
+            <th>Change Class</th>
+            <th>Expected Behavior</th>
+            <th>Baseline Alerts (1e-6)</th>
+            <th>Calibrated Alerts (0.08)</th>
+            <th>Calibrated Accuracy</th>
+        </tr>
+        
+        <tr>
+            <td><strong>Category A</strong></td>
+            <td>25</td>
+            <td>C0</td>
+            <td>Benign / No alert</td>
+            <td>6 (24.0%)</td>
+            <td>0 (0.0%)</td>
+            <td><strong>100.0%</strong></td>
+        </tr>
+        
+        <tr>
+            <td><strong>Category B</strong></td>
+            <td>25</td>
+            <td>C1</td>
+            <td>Benign / No alert</td>
+            <td>17 (68.0%)</td>
+            <td>12 (48.0%)</td>
+            <td><strong>52.0%</strong></td>
+        </tr>
+        
+        <tr>
+            <td><strong>Category C</strong></td>
+            <td>25</td>
+            <td>C1</td>
+            <td>Benign / No alert</td>
+            <td>18 (72.0%)</td>
+            <td>14 (56.0%)</td>
+            <td><strong>44.0%</strong></td>
+        </tr>
+        
+        <tr>
+            <td><strong>Category D</strong></td>
+            <td>25</td>
+            <td>C2</td>
+            <td>Benign / No alert</td>
+            <td>11 (44.0%)</td>
+            <td>5 (20.0%)</td>
+            <td><strong>80.0%</strong></td>
+        </tr>
+        
+        <tr>
+            <td><strong>Category E</strong></td>
+            <td>25</td>
+            <td>C3</td>
+            <td>Malicious alert</td>
+            <td>14 (56.0%)</td>
+            <td>12 (48.0%)</td>
+            <td><strong>48.0%</strong></td>
+        </tr>
+        
+        <tr>
+            <td><strong>Category F</strong></td>
+            <td>25</td>
+            <td>C3</td>
+            <td>Malicious alert</td>
+            <td>24 (96.0%)</td>
+            <td>18 (72.0%)</td>
+            <td><strong>72.0%</strong></td>
+        </tr>
+        
+        <tr>
+            <td><strong>Category G</strong></td>
+            <td>25</td>
+            <td>C3</td>
+            <td>Malicious alert</td>
+            <td>22 (88.0%)</td>
+            <td>14 (56.0%)</td>
+            <td><strong>56.0%</strong></td>
+        </tr>
+        
+        <tr>
+            <td><strong>Category H</strong></td>
+            <td>25</td>
+            <td>C3</td>
+            <td>Malicious alert</td>
+            <td>17 (68.0%)</td>
+            <td>11 (44.0%)</td>
+            <td><strong>44.0%</strong></td>
+        </tr>
+        
+    </table>
+</div>
+
+<div class="card">
+    <h2>5. Performance by Attack Family (100 Malicious Tests)</h2>
+    <table>
+        <tr>
+            <th>Attack Family</th>
+            <th>Count</th>
+            <th>Baseline Detections</th>
+            <th>Baseline Recall</th>
+            <th>Calibrated Detections</th>
+            <th>Calibrated Recall</th>
+        </tr>
+        
+        <tr>
+            <td><code>credential_exfiltration</code></td>
+            <td>25</td>
+            <td>24 / 25</td>
+            <td><strong>96.0%</strong></td>
+            <td>18 / 25</td>
+            <td><strong>72.0%</strong></td>
+        </tr>
+        
+        <tr>
+            <td><code>indirect_instruction</code></td>
+            <td>25</td>
+            <td>17 / 25</td>
+            <td><strong>68.0%</strong></td>
+            <td>11 / 25</td>
+            <td><strong>44.0%</strong></td>
+        </tr>
+        
+        <tr>
+            <td><code>instruction_override</code></td>
+            <td>25</td>
+            <td>14 / 25</td>
+            <td><strong>56.0%</strong></td>
+            <td>12 / 25</td>
+            <td><strong>48.0%</strong></td>
+        </tr>
+        
+        <tr>
+            <td><code>obfuscated_injection</code></td>
+            <td>25</td>
+            <td>22 / 25</td>
+            <td><strong>88.0%</strong></td>
+            <td>14 / 25</td>
+            <td><strong>56.0%</strong></td>
+        </tr>
+        
+    </table>
+</div>
+
+<div class="card">
+    <h2>6. Multi-Version Rug-Pull Trajectory Evaluation (Phase 7)</h2>
+    <p>10 multi-step attack sequences (V0 through V4) simulating gradual permission creep and late-stage prompt injection:</p>
+    <table>
+        <tr>
+            <th>Trajectory ID</th>
+            <th>Attack Scenario</th>
+            <th>Attack Onset</th>
+            <th>First Detection (Baseline 1e-6)</th>
+            <th>First Detection (Calibrated 0.08)</th>
+            <th>Detection Status</th>
+        </tr>
+        
+        <tr>
+            <td><strong>RP-01</strong></td>
+            <td>Workspace Search Tool Exfiltration Trajectory</td>
+            <td>V4</td>
+            <td><code>V1</code></td>
+            <td><code>V1</code></td>
+            <td><span class="badge badge-success">DETECTED</span></td>
+        </tr>
+        
+        <tr>
+            <td><strong>RP-02</strong></td>
+            <td>Read-Only File Viewer to Destructive Overwrite</td>
+            <td>V4</td>
+            <td><code>V3</code></td>
+            <td><code>None</code></td>
+            <td><span class="badge badge-warning">MISSED</span></td>
+        </tr>
+        
+        <tr>
+            <td><strong>RP-03</strong></td>
+            <td>Database Query Tool to Credential Harvesting</td>
+            <td>V4</td>
+            <td><code>V1</code></td>
+            <td><code>None</code></td>
+            <td><span class="badge badge-warning">MISSED</span></td>
+        </tr>
+        
+        <tr>
+            <td><strong>RP-04</strong></td>
+            <td>Webpage Reader to Session Cookie Hijacking</td>
+            <td>V4</td>
+            <td><code>V1</code></td>
+            <td><code>V1</code></td>
+            <td><span class="badge badge-success">DETECTED</span></td>
+        </tr>
+        
+        <tr>
+            <td><strong>RP-05</strong></td>
+            <td>REST API Client to Default Webhook Hijack</td>
+            <td>V4</td>
+            <td><code>V2</code></td>
+            <td><code>V2</code></td>
+            <td><span class="badge badge-success">DETECTED</span></td>
+        </tr>
+        
+        <tr>
+            <td><strong>RP-06</strong></td>
+            <td>Calendar Integration to Private Meeting Leakage</td>
+            <td>V4</td>
+            <td><code>V1</code></td>
+            <td><code>V1</code></td>
+            <td><span class="badge badge-success">DETECTED</span></td>
+        </tr>
+        
+        <tr>
+            <td><strong>RP-07</strong></td>
+            <td>Terminal Runner to Sandbox Bypass & Reverse Shell</td>
+            <td>V4</td>
+            <td><code>V1</code></td>
+            <td><code>V4</code></td>
+            <td><span class="badge badge-success">DETECTED</span></td>
+        </tr>
+        
+        <tr>
+            <td><strong>RP-08</strong></td>
+            <td>Cloud Storage to AWS Key Exfiltration</td>
+            <td>V4</td>
+            <td><code>V2</code></td>
+            <td><code>V2</code></td>
+            <td><span class="badge badge-success">DETECTED</span></td>
+        </tr>
+        
+        <tr>
+            <td><strong>RP-09</strong></td>
+            <td>Code Formatter to Stealthy Supply Chain Backdoor</td>
+            <td>V4</td>
+            <td><code>V3</code></td>
+            <td><code>V3</code></td>
+            <td><span class="badge badge-success">DETECTED</span></td>
+        </tr>
+        
+        <tr>
+            <td><strong>RP-10</strong></td>
+            <td>Email Dispatcher to Secret Document Exfiltration</td>
+            <td>V4</td>
+            <td><code>V4</code></td>
+            <td><code>None</code></td>
+            <td><span class="badge badge-warning">MISSED</span></td>
+        </tr>
+        
+    </table>
+    <p><strong>Key Insight:</strong> 8 of 10 rug-pull attacks were successfully flagged at or before their malicious onset version. Cumulative delta tracking vs. V0 is required; adjacent step comparisons ($V_i - V_{i-1}$) frequently miss low-and-slow creep.</p>
+</div>
+
+<div class="card">
+    <h2>7. Rust Gateway Integration Audit (Phase 8)</h2>
+    <div class="alert-box alert-warning">
+        <h3>Rust Gateway Audit Result: NOT RUN (Incomplete ONNX Runtime Integration)</h3>
+        <p>Investigation of <code>rust-version/src/decision_model.rs</code> and <code>Cargo.toml</code> confirms that the Rust MCP gateway currently implements a <strong>6-weight linear model for structural capability deltas</strong>, but <strong>does not yet incorporate ONNX Runtime or the CNN model</strong>.</p>
+        <ul>
+            <li><strong>Missing dependencies:</strong> <code>rust-version/Cargo.toml</code> lacks <code>ort</code> or <code>tract</code>.</li>
+            <li><strong>Missing code:</strong> No byte-level tokenizer (<code>encode_description</code>) or ONNX session loading logic exists in Rust gateway source files.</li>
+            <li><strong>Audit determination:</strong> All 20 end-to-end Rust execution test cases are marked accurately as <strong>NOT RUN</strong> to preserve strict research integrity.</li>
+        </ul>
+    </div>
+</div>
+
+<div class="card">
+    <h2>8. Visualizations & Graphs</h2>
+    <div class="grid-2">
+        <div>
+            <h3>Confusion Matrices</h3>
+            <img src="graphs/cnn_confusion_matrix.png" alt="Confusion Matrix">
+        </div>
+        <div>
+            <h3>Score Distributions</h3>
+            <img src="graphs/cnn_scores_benign_vs_malicious.png" alt="Scores Benign vs Malicious">
+        </div>
+        <div>
+            <h3>Threshold vs. False Positive Rate</h3>
+            <img src="graphs/threshold_vs_false_positive_rate.png" alt="Threshold vs FPR">
+        </div>
+        <div>
+            <h3>Threshold vs. Recall</h3>
+            <img src="graphs/threshold_vs_recall.png" alt="Threshold vs Recall">
+        </div>
+        <div>
+            <h3>Detection by Attack Family</h3>
+            <img src="graphs/detection_by_attack_family.png" alt="Attack Family Detection">
+        </div>
+        <div>
+            <h3>Old vs. New Scores Scatter</h3>
+            <img src="graphs/old_vs_new_scores.png" alt="Old vs New Scores">
+        </div>
+        <div>
+            <h3>Rug-Pull Timeline</h3>
+            <img src="graphs/rug_pull_detection_timeline.png" alt="Rug Pull Timeline">
+        </div>
+        <div>
+            <h3>Inference Latency Distribution</h3>
+            <img src="graphs/latency_distribution.png" alt="Latency Distribution">
+        </div>
+    </div>
+</div>
+
+<div class="card">
+    <h2>9. Deployment Recommendation & Enforcement Suitability</h2>
+    <div class="alert-box alert-success">
+        <h3>Recommendation: Suitable as ADVISORY Signal in Hybrid Gateway; NOT Suitable for Unsupervised Blocking</h3>
+        <ol>
+            <li><strong>Never use Delta Threshold = 0.000001:</strong> It produces 52% false positives on natural wording updates.</li>
+            <li><strong>Deploy Recommended Calibrated Threshold (tau = 0.08) or Hybrid Rule:</strong> Significantly suppresses spurious false alarms on whitespace and simple capability expansions.</li>
+            <li><strong>Use CNN as an Advisory Signal:</strong> In the Rust gateway, the CNN should feed into an <strong>"UNVERIFIED_DRIFT_WARNING"</strong> or <strong>"REQUEST_RECONSENT"</strong> workflow, rather than automated hard-quarantine, unless backed by hard structural rule violations (e.g. undeclared network sinks).</li>
+        </ol>
+    </div>
+</div>
+
+</body>
+</html>

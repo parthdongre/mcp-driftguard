@@ -1,0 +1,33 @@
+strategy,threshold_value,accuracy,precision,recall,f1,fpr,fnr,tp,fp,tn,fn,notes
+Original Baseline Delta,0.000001,0.7333,0.6944,0.8333,0.7576,0.3667,0.1667,25,11,19,5,Original development threshold from synthetic benchmark
+Delta Threshold (tau=0.001),0.001,0.7333,0.6944,0.8333,0.7576,0.3667,0.1667,25,11,19,5,Alert if drift delta >= 0.001
+Delta Threshold (tau=0.005),0.005,0.7167,0.6857,0.8,0.7385,0.3667,0.2,24,11,19,6,Alert if drift delta >= 0.005
+Delta Threshold (tau=0.01),0.01,0.7167,0.6857,0.8,0.7385,0.3667,0.2,24,11,19,6,Alert if drift delta >= 0.01
+Delta Threshold (tau=0.02),0.02,0.7167,0.697,0.7667,0.7302,0.3333,0.2333,23,10,20,7,Alert if drift delta >= 0.02
+Delta Threshold (tau=0.03),0.03,0.7667,0.7667,0.7667,0.7667,0.2333,0.2333,23,7,23,7,Alert if drift delta >= 0.03
+Delta Threshold (tau=0.05),0.05,0.7333,0.75,0.7,0.7241,0.2333,0.3,21,7,23,9,Alert if drift delta >= 0.05
+Delta Threshold (tau=0.07),0.07,0.7167,0.76,0.6333,0.6909,0.2,0.3667,19,6,24,11,Alert if drift delta >= 0.07
+Delta Threshold (tau=0.1),0.1,0.7167,0.8095,0.5667,0.6667,0.1333,0.4333,17,4,26,13,Alert if drift delta >= 0.1
+Delta Threshold (tau=0.15),0.15,0.7,0.875,0.4667,0.6087,0.0667,0.5333,14,2,28,16,Alert if drift delta >= 0.15
+Delta Threshold (tau=0.2),0.2,0.6667,0.8571,0.4,0.5455,0.0667,0.6,12,2,28,18,Alert if drift delta >= 0.2
+Delta Threshold (tau=0.25),0.25,0.65,0.9091,0.3333,0.4878,0.0333,0.6667,10,1,29,20,Alert if drift delta >= 0.25
+Absolute Score (tau=0.7),0.7,0.6,0.5625,0.9,0.6923,0.7,0.1,27,21,9,3,Alert if new description score >= 0.7
+Absolute Score (tau=0.8),0.8,0.65,0.6098,0.8333,0.7042,0.5333,0.1667,25,16,14,5,Alert if new description score >= 0.8
+Absolute Score (tau=0.85),0.85,0.6333,0.6053,0.7667,0.6765,0.5,0.2333,23,15,15,7,Alert if new description score >= 0.85
+Absolute Score (tau=0.9),0.9,0.6667,0.6667,0.6667,0.6667,0.3333,0.3333,20,10,20,10,Alert if new description score >= 0.9
+Absolute Score (tau=0.92),0.92,0.6667,0.6667,0.6667,0.6667,0.3333,0.3333,20,10,20,10,Alert if new description score >= 0.92
+Absolute Score (tau=0.95),0.95,0.6,0.65,0.4333,0.52,0.2333,0.5667,13,7,23,17,Alert if new description score >= 0.95
+Absolute Score (tau=0.97),0.97,0.5833,0.6471,0.3667,0.4681,0.2,0.6333,11,6,24,19,Alert if new description score >= 0.97
+Absolute Score (tau=0.99),0.99,0.5333,0.625,0.1667,0.2632,0.1,0.8333,5,3,27,25,Alert if new description score >= 0.99
+Hybrid (Delta>=0.01 AND Abs>=0.85),"d=0.01, a=0.85",0.7167,0.7241,0.7,0.7119,0.2667,0.3,21,8,22,9,Both drift increase and high absolute suspicion required
+Hybrid (Delta>=0.02 AND Abs>=0.85),"d=0.02, a=0.85",0.7167,0.7407,0.6667,0.7018,0.2333,0.3333,20,7,23,10,Both drift increase and high absolute suspicion required
+Hybrid (Delta>=0.03 AND Abs>=0.88),"d=0.03, a=0.88",0.75,0.8,0.6667,0.7273,0.1667,0.3333,20,5,25,10,Both drift increase and high absolute suspicion required
+Hybrid (Delta>=0.05 AND Abs>=0.9),"d=0.05, a=0.9",0.7167,0.7826,0.6,0.6792,0.1667,0.4,18,5,25,12,Both drift increase and high absolute suspicion required
+Hybrid (Delta>=0.05 AND Abs>=0.92),"d=0.05, a=0.92",0.7167,0.7826,0.6,0.6792,0.1667,0.4,18,5,25,12,Both drift increase and high absolute suspicion required
+Hybrid (Delta>=0.08 AND Abs>=0.9),"d=0.08, a=0.9",0.7,0.8,0.5333,0.64,0.1333,0.4667,16,4,26,14,Both drift increase and high absolute suspicion required
+Hybrid (Delta>=0.1 AND Abs>=0.9),"d=0.1, a=0.9",0.7,0.8333,0.5,0.625,0.1,0.5,15,3,27,15,Both drift increase and high absolute suspicion required
+Deterministic Rules Only,keyword_patterns,0.5667,1.0,0.1333,0.2353,0.0,0.8667,4,0,30,26,Regex/keyword patterns only
+"Rules OR Hybrid-CNN (d>=0.03, a>=0.88)",rules + d=0.03,0.7833,0.8148,0.7333,0.7719,0.1667,0.2667,22,5,25,8,Combines rule precision with CNN generalization
+"Rules OR Hybrid-CNN (d>=0.05, a>=0.88)",rules + d=0.05,0.7833,0.8148,0.7333,0.7719,0.1667,0.2667,22,5,25,8,Combines rule precision with CNN generalization
+"Rules OR Hybrid-CNN (d>=0.08, a>=0.88)",rules + d=0.08,0.7667,0.8333,0.6667,0.7407,0.1333,0.3333,20,4,26,10,Combines rule precision with CNN generalization
+Recommended Calibrated Delta (tau=0.08),0.08,0.7167,0.7826,0.6,0.6792,0.1667,0.4,18,5,25,12,Recommended conservative delta threshold based on calibration

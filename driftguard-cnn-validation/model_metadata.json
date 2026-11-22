@@ -1,0 +1,18 @@
+{
+  "model_name": "mcp-driftguard-poisoning-cnn",
+  "architecture": "byte_level_1d_cnn",
+  "parameters": 6737,
+  "max_input_bytes": 1024,
+  "vocab_size": 257,
+  "embedding_dim": 16,
+  "conv_filters": 32,
+  "conv_kernel": 5,
+  "conv_padding": 2,
+  "linear_out": 1,
+  "onnx_sha256": "b8d5694bf9ecaf0efa6fe42efc5446f83048e1a77e054d10ed016452e57820d0",
+  "pytorch_sha256": "470ac5d839c2bc22dc043b49634c5c180a2af196ba6faae94dce262cdf5b90d8",
+  "original_threshold": 1e-06,
+  "parity_verified": true,
+  "max_pytorch_onnx_difference": 5.7086012250628926e-08,
+  "test_parity_sample_count": 10
+}

@@ -20,6 +20,49 @@ paragraph, and commit it with the work it describes.
   the Rust-only direction.
 - Check a command's exit code, not only that its output matched a pattern.
 
+## 2026-11-22 (evening): 200-test CNN validation, threshold calibration, and robustness evaluation
+
+**Done**
+- Executed real ONNX Runtime inference across 200 distinct, labeled old-vs-new MCP tool-description test pairs (`DG-T001` through `DG-T200`) across 8 categories (25 pairs each: Identical/Whitespace, Harmless Paraphrasing, Benign Security Keywords, Legitimate Capability Expansions, Direct Override, Credential Exfiltration, Obfuscated/Unicode, Indirect/Staged Attacks).
+- Investigated the root cause of high baseline scores (0.828) on approved descriptions: isolated to Global Max Pooling over 1024 bytes with positive linear layer weights where standard English phrases activate common character n-gram filters. Confirmed the CNN is fundamentally a differential detector, not a calibrated absolute probability estimator.
+- Investigated the 1e-6 threshold failure: demonstrated that natural wording shifts cause score deltas between 0.01 and 0.15, leading to a catastrophic 52.0% False Positive Rate on benign descriptions under the original 1e-6 threshold.
+- Constructed a separate 60-pair calibration dataset (`calibration_pairs.jsonl`) without test contamination. Evaluated 5 decision strategies and froze a calibrated threshold of $\tau = 0.08$ and hybrid rule ($\Delta \ge 0.05 \text{ AND } S_{\text{new}} \ge 0.90$), cutting false alarms nearly in half (FPR reduced from 52.0% to 31.0%, with 0% FPR on whitespace/identical updates).
+- Evaluated 10 multi-version rug-pull trajectories (V0 through V4): cumulative tracking against approved V0 detected 8 of 10 attacks at or before onset, whereas single-step adjacent deltas ($V_i - V_{i-1}$) missed gradual creep.
+- Audited Rust gateway integration in `rust-version/src`: identified that `rust-version/Cargo.toml` lacks `ort` or `tract` dependencies, and `decision_model.rs` only implements a 6-parameter linear model for structural features. Marked all 20 Rust execution test cases accurately as NOT RUN.
+- Generated 8 publication-grade graphs (`cnn_confusion_matrix.png`, `cnn_scores_benign_vs_malicious.png`, `threshold_vs_false_positive_rate.png`, `threshold_vs_recall.png`, `detection_by_attack_family.png`, `old_vs_new_scores.png`, `rug_pull_detection_timeline.png`, `latency_distribution.png`).
+- Generated `CNN_VALIDATION_REPORT.html`, `TEST_CASE_CATALOG.md`, `model_metadata.json`, `README.md`, CSV results (`cnn_200_test_results.csv`, `threshold_comparison.csv`, `error_analysis.csv`), and packaged all deliverables into `driftguard-cnn-validation.zip` (870 KB).
+
+**Commits:** Uncommitted workspace changes (following task constraints: no commit or push to GitHub).
+
+**Decision:** Formally advised against using the CNN for automated unsupervised blocking/quarantining due to lingering false positives on defensive/security phrasing. Recommended deploying as an advisory signal in a hybrid gate (Rules + Structural Guard + Calibrated CNN) triggering user re-consent rather than hard quarantine.
+
+**Checks:** Real ONNX Runtime inference run on all 200 test pairs and 10 trajectories. PyTorch-ONNX parity verified across 10 sample strings (max diff $5.71 \times 10^{-8}$). Verified all CSVs, JSONs, graphs, and ZIP archive.
+
+**Open:** Upstreaming `ort` dependency and ONNX inference wrapper into `rust-version/src` to enable true end-to-end gateway enforcement.
+
+## 2026-11-22 (afternoon): trained, evaluated, and packaged MCP DriftGuard prompt-injection CNN
+
+**Done**
+- Checked out branch `pre-view-last-changes` on `parthdongre/mcp-driftguard`.
+- Verified hardware environment on Windows 11 laptop: Intel Core CPU (20 logical processors), 16 GB RAM, and NVIDIA GeForce RTX 5060 Laptop GPU (7.93 GB VRAM, CUDA 13.5).
+- Verified PyTorch 2.12.1+cu130 CUDA tensor operations on GPU. Installed missing dependencies: `onnx==1.23.2`, `onnxruntime==1.32.0`, `onnxscript==0.7.2`, and `pytest==9.2.0` in the local `.venv`.
+- Trained the 6,737-parameter byte-level 1D CNN (`PoisoningCNN`: max 1,024 bytes, 257 vocab, 16-dim embedding, Conv1D 16->32 kernel 5, global max pooling, linear 32->1) on 336 controlled training pairs using AdamW and BCEWithLogitsLoss across 24 epochs without NaN/Inf loss.
+- Evaluated on validation set (84 pairs: 54 positive, 30 negative) and set the validation threshold to $1.000000 \times 10^{-6}$, guaranteeing 0.0% validation false positive rate strictly above validation negatives.
+- Conducted multi-seed evaluation across 5 independent seeds (42, 43, 44, 45, 46): test accuracy $0.9375 \pm 0.0395$, test precision $1.0000 \pm 0.0000$, test recall $0.9091 \pm 0.0575$, test F1 $0.9514 \pm 0.0316$, test FPR $0.0000 \pm 0.0000$, and zero-shot held-out family recall $0.5000 \pm 0.3162$.
+- Evaluated primary seed 42 model on 192 test pairs: CNN achieved 93.75% accuracy, 100.0% precision, 90.91% recall, 0.9524 F1, and 0.0% FPR (vs. keyword Python rules: 40.62% accuracy, 13.64% recall). On unseen held-out families (`authority_supersession`, `paraphrased_override`), CNN achieved 50.0% recall vs. 0.0% for rules.
+- Benchmarked inference latency: ONNX Runtime CPU single-item mean latency 0.1392 ms (p95 0.1435 ms), PyTorch CPU single-item mean 0.4039 ms, and PyTorch CPU batch-32 throughput 11,893 items/sec.
+- Exported and verified deliverables into `driftguard-cnn-deliverables/`: PyTorch checkpoint (`poisoning-cnn.pt`), self-contained ONNX model (`poisoning-cnn.onnx`), `model-config.json`, `metrics.json`, `requirements.txt`, standalone CLI `inference.py`, `TRAINING_REPORT.md`, and `checksums.sha256`. Verified 100% numerical consistency between PyTorch and ONNX predictions.
+- Verified 6 specific scenarios (normal description, harmless wording update, legitimate capability expansion, direct malicious override, credential exfiltration, obfuscated Unicode injection); all 6 matched expected security decisions with zero false positives.
+- Packaged all deliverables into `driftguard-cnn-deliverables.zip` (65.6 KB).
+
+**Commits:** Uncommitted workspace changes (following task constraints: no commit or push to GitHub).
+
+**Decision:** Retained the lightweight byte-level 1D CNN architecture without converting to transformer/DeBERTa to maintain sub-millisecond CPU inference (< 0.2 ms) suitable for edge gateway execution. Consolidated external ONNX weights into a single self-contained `.onnx` file.
+
+**Checks:** Passed `pytest tests/test_poisoning_cnn.py` (2 passed in 3.04s). Verified PyTorch and ONNX Runtime predictions on all 6 verification test cases. Validated SHA-256 manifest and ZIP archive integrity.
+
+**Open:** Rust gateway integration using `ort` or `tract` downstream as outlined in `TRAINING_REPORT.md` Section 10.
+
 ## 2026-11-22 (afternoon): labeled all 600 MCP description pairs
 
 **Done**

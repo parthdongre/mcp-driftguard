@@ -1,0 +1,14 @@
+{
+  "rust_integration_status": "INCOMPLETE_PENDING_ORT_CRATE",
+  "onnx_model_loaded_in_rust": false,
+  "rust_execution_backend": "decision_model.rs (6-parameter linear model for structural features)",
+  "missing_components_in_rust_gateway": [
+    "Missing `ort` (ONNX Runtime) or `tract` crate dependency in rust-version/Cargo.toml",
+    "Missing byte-level UTF-8 tokenizer function (encode_description) in rust-version/src",
+    "Missing ONNX inference session execution hook in rust-version/src/review.rs",
+    "Missing hybrid fusion between structural risk assessment and CNN poisoning score"
+  ],
+  "parity_test_cases_status": "NOT RUN (Rust gateway lacks ONNX runtime integration)",
+  "sample_cases_audited": 20,
+  "note": "Per task instructions Phase 8: reported as NOT RUN with exact missing components identified, rather than simulating execution."
+}

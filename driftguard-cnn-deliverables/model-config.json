@@ -1,0 +1,48 @@
+{
+  "model_name": "mcp-driftguard-poisoning-cnn",
+  "model_version": "0.1.0",
+  "architecture": {
+    "type": "byte_level_1d_cnn",
+    "vocab_size": 257,
+    "padding_index": 0,
+    "max_input_bytes": 1024,
+    "embedding_dim": 16,
+    "conv1d": {
+      "in_channels": 16,
+      "out_channels": 32,
+      "kernel_size": 5,
+      "padding": 2,
+      "activation": "relu"
+    },
+    "pooling": "global_max_pooling_masked_over_length",
+    "classifier": {
+      "in_features": 32,
+      "out_features": 1,
+      "activation": "sigmoid"
+    },
+    "total_parameters": 6737
+  },
+  "preprocessing": {
+    "encoding": "utf-8",
+    "max_bytes": 1024,
+    "tokenization": "byte + 1 (reserving 0 for zero-padding)",
+    "truncation": "truncate to first 1024 bytes",
+    "padding": "right zero-pad to 1024 bytes (or variable length with 0 padding)"
+  },
+  "scoring_protocol": {
+    "single_description_score": "sigmoid(model(tokens))",
+    "differential_pair_score": "max(0.0, score(new_description) - score(old_description))",
+    "threshold": 1e-06,
+    "threshold_selection_rule": "strictly above zero validation false positives (max benign validation score + 1e-6)",
+    "decision": "ALERT if differential_pair_score >= threshold else ALLOW"
+  },
+  "rust_integration_guide": {
+    "input_tensor_name": "tokens",
+    "input_shape": "[batch_size, sequence_length] (e.g. [1, 1024])",
+    "input_data_type": "int64",
+    "output_tensor_name": "logits",
+    "output_shape": "[batch_size]",
+    "output_data_type": "float32",
+    "postprocessing": "sigmoid(logits[0]) = 1.0 / (1.0 + exp(-logits[0]))"
+  }
+}
