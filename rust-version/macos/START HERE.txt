@@ -12,6 +12,8 @@ Fresh Codex sessions under this policy expose the registered gateway tools. The 
 
 The desktop app uses its own workspace. Use the managed commands for the administrator-owned service and its separate policy database. The preview requires no separate Python, Node, or Rust installation.
 
+In the desktop app, open MCP graph → Call history → Open native preview to inspect recent calls from your local workspace. Close and reopen the preview to load the latest calls.
+
 Administrator commands from Terminal
 
   sudo /Library/DriftGuard/manager/driftguard-setup status

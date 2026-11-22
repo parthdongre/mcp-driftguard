@@ -5,7 +5,7 @@ import { Icon } from './Icon';
 import type { BridgeAction, BridgeRequest, CatalogSync, ToolRecord } from './types';
 import { groupCatalog } from './catalog-connections';
 
-type Harness = { id: string; label: string; detected: boolean; installed: boolean; catalog_visible?: boolean; attached: number };
+type Harness = { id: string; label: string; detected: boolean; installed: boolean; managed?: boolean; attached: number };
 
 type LiveStatus = {
   engine?: 'rust'; pending?: number; catalog_tools?: number;
@@ -63,12 +63,12 @@ export function LiveConnection({ native, onChanged, onReview, onReviewConnection
     try {
       const payload: BridgeRequest = harness ? { action, harness } : { action };
       const result = await request<LiveStatus>(payload);
-      const next = await request<LiveStatus>({ action: 'live_status' });
+      const next = result.engine === 'rust' ? result : await request<LiveStatus>({ action: 'live_status' });
       if (mounted.current) {
-        setData(next); setNotice(result.message ?? ''); previousJob.current = next.job.stage;
+        setData(next); setNotice(result.message ?? ''); setStatusError(''); previousJob.current = next.job.stage;
         changed.current();
       }
-      if (next.engine === 'rust' && action === 'live_connect') await onSync();
+      if (next.engine === 'rust' && action === 'live_connect') void onSync();
     } catch (failure) {
       if (mounted.current) setError(failure instanceof Error ? failure.message : 'Connection operation failed.');
     } finally { working.current = false; if (mounted.current) setBusy(''); }
@@ -126,19 +126,26 @@ export function LiveConnection({ native, onChanged, onReview, onReviewConnection
       <div><h2 id="coding-harnesses">Coding harnesses</h2>
         <p>DriftGuard detects installed clients and configures their connection to its local MCP gateway.</p></div>
     </div>
+    {busy ? <p className="harness-notice" role="status">{busy}</p> : null}
+    {notice ? <p className="harness-notice" role="status">{notice}</p> : null}
+    {error || statusError ? <p className="form-error" role="alert">{error || statusError}</p> : null}
     {!native ? <p className="harness-preview">Open the desktop app to detect and connect coding harnesses on this device.</p>
       : !data && !statusError ? <p role="status">Detecting installed harnesses…</p> : null}
     {data?.harnesses.length ? <ul className="managed-harness-list">{data.harnesses.map(client => {
       const connected = client.installed && (data.engine === 'rust' || data.running);
+      const routed = client.id === 'codex' && Boolean(data.codex_routes?.length);
+      const managed = client.installed || client.managed || routed;
+      const stale = client.managed && !client.installed;
       return <li key={client.id}>
-        <div><strong>{client.label}</strong><span>{client.attached ? 'MCP session attached' : connected
+        <div><strong>{client.label}</strong><span>{stale ? 'Settings or app location changed. Disconnect, then connect again.'
+          : client.attached ? 'MCP session attached' : connected
           ? 'Ready for a new client session' : client.installed ? 'Gateway stopped'
             : client.detected ? 'Detected on this device' : 'Not detected'}</span></div>
         <div className="managed-harness-actions">
           {connected ? <span className={client.attached ? 'badge positive' : 'badge'}>{client.attached ? 'Connected' : 'Configured'}</span> : null}
-          {client.installed || client.catalog_visible ? <button className="button subtle" disabled={!!busy || catalogSyncing}
+          {managed ? <button className="button subtle" disabled={!!busy}
             aria-label={`Disconnect ${client.label}`} onClick={() => void act('live_disconnect', `Disconnecting ${client.label}…`, client.id)}>Disconnect</button> : null}
-          {!connected && (client.detected || client.installed || data.engine === 'rust') ? <button className="button primary" disabled={!!busy || catalogSyncing}
+          {!connected && !stale && (client.detected || client.installed || data.engine === 'rust') ? <button className="button primary" disabled={!!busy}
             aria-label={`${client.installed ? 'Reconnect' : 'Connect'} ${client.label}`}
             onClick={() => void act('live_connect', `Connecting ${client.label}…`, client.id)}>{client.installed ? 'Reconnect' : 'Connect'}</button> : null}
         </div>
@@ -184,7 +191,7 @@ export function LiveConnection({ native, onChanged, onReview, onReviewConnection
         ? 'Checking the local sample' : 'Review the sample tool'}</strong>
         <p role="status">{data.verified ? `${data.clients} MCP clients attached. New harness sessions pick up the configured gateway.`
           : data.tool?.status === 'approved' ? 'DriftGuard automatically checks the read after approval.'
-          : 'Approve the exact definition in Security review to let DriftGuard verify the local read.'}</p></div>
+          : 'Approve the exact definition in MCPs to let DriftGuard verify the local read.'}</p></div>
       {data.verified ? codexConnected && data.codex_available && (activeJob
         ? <button className="button subtle" disabled={!!busy} onClick={() => void act('live_cancel_codex', 'Cancelling Codex test…')}>Cancel Codex test</button>
         : <button className="button subtle" disabled={!!busy} onClick={() => void act('live_run_codex', 'Starting Codex test…')}>Verify in Codex</button>)
@@ -197,11 +204,8 @@ export function LiveConnection({ native, onChanged, onReview, onReviewConnection
         <button className="button subtle" aria-label={`Review ${group.label} tools`} onClick={() => onReviewConnection(group.id)}>View tools</button>
       </li>)}</ul>
     </section> : null}
-    {busy ? <p role="status">{busy}</p> : null}
     {activeJob ? <p role="status">Codex is running the read-only sample with your existing sign-in.</p>
       : codexConnected && data?.job.message ? <p role="status">{data.job.message}</p> : null}
-    {notice ? <p role="status">{notice}</p> : null}
-    {error || statusError ? <p className="form-error" role="alert">{error || statusError}</p> : null}
   </section>
     {data?.engine === 'rust' ? <GatewayServers onChanged={onChanged} /> : null}
   </>;

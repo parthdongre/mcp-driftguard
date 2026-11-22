@@ -29,6 +29,12 @@ if [[ "$DRIFTGUARD_MAC_TARGET" == universal-apple-darwin && -z "${DRIFTGUARD_PAC
         fi
     done
 fi
+if [[ "${DRIFTGUARD_REQUIRE_NOTARIZATION:-0}" == "1" ]]; then
+    if [[ "${DRIFTGUARD_SIGN_IDENTITY:-}" != "Developer ID Application: "* || -z "${DRIFTGUARD_NOTARY_PROFILE:-}" ]]; then
+        printf 'Set a Developer ID Application identity and a notarization Keychain profile.\n' >&2
+        exit 1
+    fi
+fi
 scratch="$(mktemp -d /private/tmp/driftguard-dmg.XXXXXXXX)"
 trap 'rm -rf "$scratch"' EXIT
 zip="$scratch/preview.zip"
@@ -82,6 +88,7 @@ if [[ "$identity" != "-" ]]; then
     if [[ -n "${DRIFTGUARD_NOTARY_PROFILE:-}" ]]; then
         /usr/bin/xcrun notarytool submit "$scratch/out.dmg" --keychain-profile "$DRIFTGUARD_NOTARY_PROFILE" --wait
         /usr/bin/xcrun stapler staple "$scratch/out.dmg"
+        /usr/bin/xcrun stapler validate "$scratch/out.dmg"
     fi
 fi
 mv "$scratch/out.dmg" "$dmg"

@@ -3,6 +3,7 @@ use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use crate::discovery::{LEGACY, VERSION};
 use crate::review::{ReviewError, ReviewStore};
@@ -73,6 +74,7 @@ pub fn live(db: &Path, request: &Value) -> Result<Value> {
     {
         let prefix = format!("gateway:{}:", entry["id"].as_str().unwrap_or_default());
         let installed = entry["connected"] == true;
+        let managed = entry["managed"] == true;
         let catalog_prefix = prefix.replacen("gateway:", "harness:", 1);
         let catalog_visible = overview["server_list"]
             .as_array()
@@ -100,7 +102,7 @@ pub fn live(db: &Path, request: &Value) -> Result<Value> {
         clients += attached;
         harnesses.push(
             json!({"id":entry["id"],"label":entry["name"],"detected":entry["detected"],
-            "installed":installed,"attached":attached,"catalog_visible":catalog_visible}),
+            "installed":installed,"managed":managed,"attached":attached,"catalog_visible":catalog_visible}),
         );
     }
     let pending = store.pending_gateway_tools()?;
@@ -116,29 +118,47 @@ fn sample_profile(db: &Path) -> Result<PathBuf> {
     let cwd = db
         .parent()
         .ok_or(ReviewError("Choose a workspace directory."))?;
-    let profile = cwd.join("driftguard-rust-sample.json");
-    let expected = json!({"server_id":SAMPLE,"argv":[std::env::current_exe()?,"sample-server"],
+    let executable = std::env::current_exe()?;
+    let expected = json!({"server_id":SAMPLE,"argv":[executable,"sample-server"],
         "cwd":cwd,"protocol_version":VERSION});
+    let mut profile = cwd.join("driftguard-rust-sample.json");
     if profile.exists() {
-        if crate::discovery::Profile::parse_file(&profile)? != expected {
+        let mut existing = crate::discovery::Profile::parse_file(&profile)?;
+        if existing == expected {
+            return Ok(profile);
+        }
+        let old_engine = existing["argv"][0].as_str().map(Path::new);
+        if old_engine
+            .is_none_or(|old| !old.is_absolute() || old.file_name() != executable.file_name())
+        {
             return Err(ReviewError(
                 "The Rust sample profile was changed. Set a trusted profile or restore the sample.",
             )
             .into());
         }
-    } else {
-        let mut file = tempfile::NamedTempFile::new_in(cwd)?;
-        serde_json::to_writer(&mut file, &expected)?;
-        file.as_file().sync_all()?;
-        match file.persist_noclobber(&profile) {
-            Ok(_) => {}
-            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
-                if crate::discovery::Profile::parse_file(&profile)? != expected {
-                    return Err(ReviewError("The Rust sample profile changed during setup.").into());
-                }
-            }
-            Err(error) => return Err(error.into()),
+        existing["argv"][0] = expected["argv"][0].clone();
+        if existing != expected {
+            return Err(ReviewError(
+                "The Rust sample profile was changed. Set a trusted profile or restore the sample.",
+            )
+            .into());
         }
+        // A moved app gets its own generated profile. Preserve the prior profile
+        // so gateways already configured by the previous build can still use it.
+        let digest = Sha256::digest(serde_json::to_vec(&expected)?);
+        profile = cwd.join(format!("driftguard-rust-sample-{digest:x}.json"));
+    }
+    let mut file = tempfile::NamedTempFile::new_in(cwd)?;
+    serde_json::to_writer(&mut file, &expected)?;
+    file.as_file().sync_all()?;
+    match file.persist_noclobber(&profile) {
+        Ok(_) => {}
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            if crate::discovery::Profile::parse_file(&profile)? != expected {
+                return Err(ReviewError("The Rust sample profile changed during setup.").into());
+            }
+        }
+        Err(error) => return Err(error.into()),
     }
     Ok(profile)
 }

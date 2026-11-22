@@ -407,87 +407,39 @@ impl ReviewStore {
         Ok(Self(db))
     }
 
+    pub(crate) fn sentinel_preview(path: &Path) -> Result<Value> {
+        if !path.is_file() {
+            return Err(ReviewError("Choose an existing Sentinel review database.").into());
+        }
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(Duration::from_secs(2))?;
+        db.execute_batch("BEGIN")?;
+        let store = Self(db);
+        let calls = store.sentinel_calls_page(&Value::Null, 8)?;
+        let mut entries = Vec::new();
+        for call in calls.as_array().into_iter().flatten() {
+            let mut evidence = store.sentinel_call_evidence(&call["id"], false)?;
+            let mut omitted = false;
+            for field in ["definition", "approved_definition"] {
+                if evidence[field].to_string().len() > 128 * 1024 {
+                    evidence[field] = Value::Null;
+                    omitted = true;
+                }
+            }
+            evidence["definitions_omitted"] = json!(omitted);
+            entries.push(json!({
+                "call":{"id":call["id"],"source":call["source"],"tool":call["tool"],"state":call["state"]},
+                "evidence":evidence
+            }));
+        }
+        Ok(json!({"schema_version":1,"calls":entries}))
+    }
+
     pub fn request(&mut self, request: &Value) -> Result<Value> {
         let action = text(request, "action", 64)?;
         match action {
             "sentinel_calls" => self.sentinel_calls(request),
-            "sentinel_evidence" => {
-                let id = request["call_id"]
-                    .as_i64()
-                    .filter(|id| *id > 0)
-                    .ok_or(ReviewError("Choose a recorded Sentinel call."))?;
-                let row: Option<(String, String, Option<String>, String)> = self
-                    .0
-                    .query_row(
-                        "SELECT source,tool,sha256,started_at FROM sentinel_calls WHERE id=?1",
-                        [id],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                    )
-                    .optional()?;
-                let (source, tool, digest, at) =
-                    row.ok_or(ReviewError("This call record is no longer available."))?;
-                let definition = match digest.as_deref() {
-                    Some(digest) => {
-                        crate::sentinel_evidence::definition(&self.0, &source, &tool, digest)?
-                    }
-                    None => Value::Null,
-                };
-                let changes = {
-                    let mut stmt = self.0.prepare("SELECT id,kind,source,tool,timestamp,detail FROM events
-                        WHERE source=?1 AND (tool=?2 OR tool IS NULL) AND timestamp<=?3
-                        AND kind IN ('definition_changed','tool_approved','tool_auto_approved','tool_denied','tool_quarantined','tool_release_quarantine','tool_blocked','tool_unblocked','server_stopped','server_resumed')
-                        ORDER BY id DESC LIMIT 15")?;
-                    let rows = stmt
-                        .query_map(params![source, tool, at], event_record)?
-                        .collect::<rusqlite::Result<Vec<_>>>()?;
-                    rows
-                };
-                let indexed: bool = self.0.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM sentinel_event_refs WHERE call_id=?1)",
-                    [id],
-                    |r| r.get(0),
-                )?;
-                let blocked_sql = if indexed {
-                    "SELECT json_extract(e.detail,'$.policy') FROM sentinel_event_refs r JOIN events e ON e.id=r.decision_event_id
-                     WHERE r.call_id=?3 AND e.source=?1 AND e.tool=?2 AND e.kind='gateway_call_blocked'
-                       AND json_extract(e.detail,'$.call_id')=?3"
-                } else {
-                    "SELECT json_extract(detail,'$.policy') FROM events WHERE source=?1 AND tool=?2 AND kind='gateway_call_blocked'
-                       AND json_extract(detail,'$.call_id')=?3 ORDER BY id DESC LIMIT 1"
-                };
-                let blocked_policy: Option<String> = self
-                    .0
-                    .query_row(blocked_sql, params![source, tool, id], |r| r.get(0))
-                    .optional()?
-                    .flatten();
-                let policy = self.0.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM gateway_routes r JOIN sentinel_stops x USING(server_id) WHERE r.route=?1),
-                        EXISTS(SELECT 1 FROM blocked_tool_routes b WHERE b.server_id=?1 AND b.tool_name=?2),
-                        EXISTS(SELECT 1 FROM tools t
-                            WHERE t.server_id=?1 AND t.tool_name=?2 AND t.sha256=?3
-                            AND t.present=1 AND t.status='approved'
-                            AND NOT EXISTS (SELECT 1 FROM quarantines q WHERE q.server_id=t.server_id
-                                AND q.tool_name=t.tool_name AND q.sha256=t.sha256)),
-                        EXISTS(SELECT 1 FROM quarantines WHERE server_id=?1 AND tool_name=?2 AND sha256=?3),
-                        EXISTS(SELECT 1 FROM gateway_sessions WHERE source=?1
-                            AND julianday(heartbeat)>julianday('now','-20 seconds'))",
-                    params![source, tool, digest],
-                    |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?, row.get::<_, bool>(2)?, row.get::<_, bool>(3)?, row.get::<_, bool>(4)?)),
-                )?;
-                let preview = match policy {
-                    (true, _, _, _, _) => "server_stopped",
-                    (_, true, _, _, _) => "tool_blocked",
-                    (_, _, _, true, _) => "version_quarantined",
-                    (_, _, true, _, true) => "version_eligible",
-                    (_, _, true, _, false) => "gateway_inactive",
-                    _ => "version_not_approved",
-                };
-                let (receipt, approved_definition) = crate::sentinel_evidence::read(&self.0, id)?;
-                Ok(json!({"definition":definition,
-                        "receipt":receipt,"approved_definition":approved_definition,
-                        "changes":changes,"current_policy":preview,
-                        "blocked_policy":blocked_policy.map(|value| crate::input::parse(value.as_bytes())).transpose()?}))
-            }
+            "sentinel_evidence" => self.sentinel_call_evidence(&request["call_id"], true),
             "sentinel_stop" | "sentinel_resume" => {
                 self.sentinel_stop(request, action == "sentinel_stop")
             }
@@ -2150,7 +2102,97 @@ impl ReviewStore {
         Ok(())
     }
 
+    fn sentinel_call_evidence(&self, call_id: &Value, include_context: bool) -> Result<Value> {
+        let id = call_id
+            .as_i64()
+            .filter(|id| *id > 0)
+            .ok_or(ReviewError("Choose a recorded Sentinel call."))?;
+        let row: Option<(String, String, Option<String>, String)> = self
+            .0
+            .query_row(
+                "SELECT source,tool,sha256,started_at FROM sentinel_calls WHERE id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        let (source, tool, digest, at) =
+            row.ok_or(ReviewError("This call record is no longer available."))?;
+        let definition = match digest.as_deref() {
+            Some(digest) => crate::sentinel_evidence::definition(&self.0, &source, &tool, digest)?,
+            None => Value::Null,
+        };
+        let policy = self.0.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM gateway_routes r JOIN sentinel_stops x USING(server_id) WHERE r.route=?1),
+                        EXISTS(SELECT 1 FROM blocked_tool_routes b WHERE b.server_id=?1 AND b.tool_name=?2),
+                        EXISTS(SELECT 1 FROM tools t
+                            WHERE t.server_id=?1 AND t.tool_name=?2 AND t.sha256=?3
+                            AND t.present=1 AND t.status='approved'
+                            AND NOT EXISTS (SELECT 1 FROM quarantines q WHERE q.server_id=t.server_id
+                                AND q.tool_name=t.tool_name AND q.sha256=t.sha256)),
+                        EXISTS(SELECT 1 FROM quarantines WHERE server_id=?1 AND tool_name=?2 AND sha256=?3),
+                        EXISTS(SELECT 1 FROM gateway_sessions WHERE source=?1
+                            AND julianday(heartbeat)>julianday('now','-20 seconds'))",
+                    params![source, tool, digest],
+                    |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?, row.get::<_, bool>(2)?, row.get::<_, bool>(3)?, row.get::<_, bool>(4)?)),
+                )?;
+        let preview = match policy {
+            (true, _, _, _, _) => "server_stopped",
+            (_, true, _, _, _) => "tool_blocked",
+            (_, _, _, true, _) => "version_quarantined",
+            (_, _, true, _, true) => "version_eligible",
+            (_, _, true, _, false) => "gateway_inactive",
+            _ => "version_not_approved",
+        };
+        let (receipt, approved_definition) = crate::sentinel_evidence::read(&self.0, id)?;
+        let evidence_links = crate::sentinel_evidence::links(&receipt);
+        let mut evidence = json!({
+            "definition":definition, "receipt":receipt, "evidence_links":evidence_links,
+            "approved_definition":approved_definition, "current_policy":preview
+        });
+        if !include_context {
+            return Ok(evidence);
+        }
+        let changes = {
+            let mut stmt = self.0.prepare("SELECT id,kind,source,tool,timestamp,detail FROM events
+                        WHERE source=?1 AND (tool=?2 OR tool IS NULL) AND timestamp<=?3
+                        AND kind IN ('definition_changed','tool_approved','tool_auto_approved','tool_denied','tool_quarantined','tool_release_quarantine','tool_blocked','tool_unblocked','server_stopped','server_resumed')
+                        ORDER BY id DESC LIMIT 15")?;
+            let rows = stmt
+                .query_map(params![source, tool, at], event_record)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let indexed: bool = self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sentinel_event_refs WHERE call_id=?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        let blocked_sql = if indexed {
+            "SELECT json_extract(e.detail,'$.policy') FROM sentinel_event_refs r JOIN events e ON e.id=r.decision_event_id
+                     WHERE r.call_id=?3 AND e.source=?1 AND e.tool=?2 AND e.kind='gateway_call_blocked'
+                       AND json_extract(e.detail,'$.call_id')=?3"
+        } else {
+            "SELECT json_extract(detail,'$.policy') FROM events WHERE source=?1 AND tool=?2 AND kind='gateway_call_blocked'
+                       AND json_extract(detail,'$.call_id')=?3 ORDER BY id DESC LIMIT 1"
+        };
+        let blocked_policy: Option<String> = self
+            .0
+            .query_row(blocked_sql, params![source, tool, id], |r| r.get(0))
+            .optional()?
+            .flatten();
+        evidence["changes"] = json!(changes);
+        evidence["blocked_policy"] = blocked_policy
+            .map(|value| crate::input::parse(value.as_bytes()))
+            .transpose()?
+            .unwrap_or(Value::Null);
+        Ok(evidence)
+    }
+
     fn sentinel_calls(&self, request: &Value) -> Result<Value> {
+        self.sentinel_calls_page(request, 200)
+    }
+
+    fn sentinel_calls_page(&self, request: &Value, limit: i64) -> Result<Value> {
         let before = request["before_id"].as_i64().unwrap_or(i64::MAX);
         let mut query = self.0.prepare(
             "SELECT c.id,c.source,c.session,c.tool,c.sha256,c.revision,c.started_at,c.ended_at,
@@ -2161,9 +2203,9 @@ impl ReviewStore {
                 AND p.id<c.id AND p.state='completed' ORDER BY p.id DESC LIMIT 1),
               (SELECT p.sha256 FROM sentinel_calls p WHERE p.source=c.source AND p.tool=c.tool
                 AND p.id<c.id AND p.state='completed' ORDER BY p.id DESC LIMIT 1)
-             FROM sentinel_calls c WHERE c.id<?1 ORDER BY c.id DESC LIMIT 200",
+             FROM sentinel_calls c WHERE c.id<?1 ORDER BY c.id DESC LIMIT ?2",
         )?;
-        let rows = query.query_map([before], |row| Ok(json!({
+        let rows = query.query_map(params![before, limit], |row| Ok(json!({
             "id":row.get::<_,i64>(0)?, "source":row.get::<_,String>(1)?, "session":row.get::<_,String>(2)?,
             "tool":row.get::<_,String>(3)?, "sha256":row.get::<_,Option<String>>(4)?,
             "revision":row.get::<_,Option<i64>>(5)?, "started_at":row.get::<_,String>(6)?,
@@ -2927,6 +2969,18 @@ mod tests {
             .finish(true)?;
         let first = store.request(&json!({"action":"sentinel_evidence","call_id":1}))?;
         assert_eq!(first["receipt"]["version"], 1);
+        let links = first["evidence_links"].as_array().unwrap();
+        for relation in [
+            "human_baseline",
+            "version_approval",
+            "change_classification",
+            "call_decision",
+            "call_outcome",
+        ] {
+            assert!(links
+                .iter()
+                .any(|link| link["relation"] == relation && link["event_id"].as_i64().is_some()));
+        }
         assert_eq!(first["receipt"]["decision"], "allowed");
         assert_eq!(
             first["receipt"]["observed"]["sha256"],
@@ -2956,6 +3010,7 @@ mod tests {
         )?;
         let later = store.request(&json!({"action":"sentinel_evidence","call_id":1}))?;
         assert_eq!(first["receipt"], later["receipt"]);
+        assert_eq!(first["evidence_links"], later["evidence_links"]);
         assert_eq!(later["approved_definition"], a);
         assert_eq!(
             store.request(&json!({"action":"verify_audit"}))?["ok"],
@@ -3744,6 +3799,15 @@ mod tests {
 
     #[test]
     fn explicit_reviews_calibrate_the_live_model_for_an_unseen_route() -> Result<()> {
+        check_adaptive_model_on_unseen_route(false)
+    }
+
+    #[test]
+    fn calibrated_model_quarantines_a_description_only_change_on_an_unseen_route() -> Result<()> {
+        check_adaptive_model_on_unseen_route(true)
+    }
+
+    fn check_adaptive_model_on_unseen_route(description_only: bool) -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("adaptive.sqlite");
         let mut store = ReviewStore::open(&path)?;
@@ -3755,7 +3819,9 @@ mod tests {
                 "annotations":{"readOnlyHint":true},"inputSchema":{"type":"object"}})
         };
         let changed = |mut definition: Value, positive: bool| {
-            if positive {
+            if positive && description_only {
+                definition["description"] = json!("Read documentation and write a fixture note.");
+            } else if positive {
                 definition["inputSchema"]["properties"] = json!({"scope":{"type":"string"}});
             } else {
                 definition["description"] = json!("Read public documentation.");
@@ -3787,6 +3853,10 @@ mod tests {
         let mut store = ReviewStore::open(&path)?;
         let settings = store.request(&json!({"action":"adaptive_quarantine"}))?;
         assert_eq!(settings["feedback"], 72);
+        assert_eq!(settings["training"], 48);
+        assert_eq!(settings["validation"], 24);
+        assert_eq!(settings["true_positive"], 12);
+        assert_eq!(settings["false_positive"], 0);
         assert!(settings["threshold"].is_number());
         let source = "gateway:cursor:new-provider";
         let initial = original("read_documentation");

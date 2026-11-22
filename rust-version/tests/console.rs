@@ -130,3 +130,97 @@ fn the_watch_channel_answers_requests_and_pushes_changes() {
     drop(input);
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn sentinel_preview_reads_recent_calls_without_creating_a_workspace() {
+    let folder = tempfile::tempdir().unwrap();
+    let db = folder.path().join("review.sqlite");
+    let preview = |path: &std::path::Path| {
+        Command::new(ENGINE)
+            .arg("--db")
+            .arg(path)
+            .arg("sentinel-preview")
+            .output()
+            .unwrap()
+    };
+    assert!(!preview(&db).status.success());
+    assert!(!db.exists());
+
+    bridge(&db, json!({"action":"verify_audit"}));
+    let connection = rusqlite::Connection::open(&db).unwrap();
+    for index in 0..10 {
+        connection
+            .execute(
+                "INSERT INTO sentinel_calls(source,session,tool,started_at,state)
+             VALUES ('gateway:direct:fixture','test',?1,'2026-11-21T00:00:00Z','completed')",
+                [format!("tool{index}")],
+            )
+            .unwrap();
+    }
+    drop(connection);
+    let original = std::fs::read(&db).unwrap();
+    let response = preview(&db);
+    assert!(response.status.success(), "{:?}", response);
+    let reply: Value = serde_json::from_slice(&response.stdout).unwrap();
+    assert_eq!(reply["data"]["schema_version"], 1);
+    let cases = reply["data"]["calls"].as_array().unwrap();
+    assert_eq!(cases.len(), 8);
+    assert_eq!(cases[0]["call"]["id"], 10);
+    assert_eq!(cases[0]["evidence"]["receipt"], Value::Null);
+    assert_eq!(cases[0]["evidence"]["evidence_links"], json!([]));
+    assert_eq!(std::fs::read(&db).unwrap(), original);
+}
+
+#[test]
+fn moved_desktop_can_disconnect_and_reconnect_its_sample_gateway() {
+    let root = tempfile::tempdir().unwrap();
+    let db = root.path().join("review.sqlite");
+    let home = root.path().join("config");
+    let first = std::path::Path::new(ENGINE);
+    let moved = root.path().join(first.file_name().unwrap());
+    if std::fs::hard_link(first, &moved).is_err() {
+        std::fs::copy(first, &moved).unwrap();
+    }
+    let request = |engine: &std::path::Path, action| {
+        let mut child = Command::new(engine)
+            .arg("--db")
+            .arg(&db)
+            .env("DRIFTGUARD_HARNESS_HOME", &home)
+            .env_remove("DRIFTGUARD_RUST_PROFILE")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        write!(
+            child.stdin.take().unwrap(),
+            "{}",
+            json!({"action":action, "harness":"codex"})
+        )
+        .unwrap();
+        let output = child.wait_with_output().unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(output.status.success());
+        reply["data"]["harnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == "codex")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(request(first, "live_connect")["installed"], true);
+    let old_profile = std::fs::read(root.path().join("driftguard-rust-sample.json")).unwrap();
+    let stale = request(&moved, "live_status");
+    assert_eq!(stale["installed"], false);
+    assert_eq!(stale["managed"], true);
+    assert_eq!(request(&moved, "live_disconnect")["managed"], false);
+    assert_eq!(request(&moved, "live_connect")["installed"], true);
+    let config = std::fs::read_to_string(home.join(".codex/config.toml")).unwrap();
+    assert!(config.contains(moved.file_name().unwrap().to_str().unwrap()));
+    assert!(config.contains("driftguard-rust-sample-"));
+    assert_eq!(
+        std::fs::read(root.path().join("driftguard-rust-sample.json")).unwrap(),
+        old_profile
+    );
+}

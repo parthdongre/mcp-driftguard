@@ -20,6 +20,484 @@ paragraph, and commit it with the work it describes.
   the Rust-only direction.
 - Check a command's exit code, not only that its output matched a pattern.
 
+## 2026-11-22 (afternoon): labeled all 600 MCP description pairs
+
+**Done**
+- Directly reviewed all 600 frozen HISTOR pairs and recorded 354 same or
+  narrower, 193 broader, and 53 unclear. Broader changes have a permission
+  dimension and an exact evidence span. Exported CSV and JSONL with before
+  and after text and a 300-pair validation and 300-pair test split.
+- Recomputed offline agreement against the direct annotations. On the 200
+  sampled test pairs, DeBERTa at its existing threshold flagged 36 of 60
+  broader changes and 69 of 119 same-or-narrower changes. The Rust rules
+  flagged 38 and 59, respectively. There were 21 unclear cases.
+
+**Commits:** Uncommitted workspace changes.
+
+**Decision:** A local annotation model's class-only run matched 17 of 60
+direct spot-check labels. Replaced every automated suggestion with a direct
+assistant judgment. The pilot measures advertised permissions and has no
+independent human reference labels. The first local serving attempt found
+missing weight blobs. Fresh local weights enabled the experiments.
+
+**Checks:** Verified 600 distinct frozen IDs, exact source description text,
+evidence spans, label counts, CSV/JSONL parity, and publisher isolation between
+training and both pilot splits. Re-ran the Rust evaluation in a temporary
+database and scored the saved prediction files at their existing thresholds.
+Checked the ZIP integrity and Python syntax.
+
+**Open:** Independent human adjudication before using the pilot for model
+promotion. No model training ran in this pass.
+
+## 2026-11-22: prepared a human-label pilot for model promotion
+
+- Prepared two blinded reviewer copies of 600 HISTOR pairs. Calibration and
+  test each have 200 randomized rows under a publisher cap and 100
+  disagreement examples. Checked split isolation and ZIP integrity. Keep
+  the sampling IDs with the experiment owner.
+- Verified the MCPacific paper reports 1,328,233 tool specifications. A
+  downloadable raw corpus was not established. These are tool specifications
+  rather than permission-labeled version pairs. The DeBERTa starting
+  checkpoint already uses generic sentence-pair corpora from SNLI and
+  MultiNLI. No new training ran for this assessment.
+
+## 2026-11-22: compared external recall at equal review cost
+
+- Recomputed the external ranking from saved predictions. At the Rust rules'
+  budget of 76 benign reviews, DeBERTa's review score also flags 7 of 11
+  broader cases. The larger recall at the original threshold came with
+  more benign reviews. This was a post-hoc comparison without retraining
+  or changing the model threshold.
+
+## 2026-11-22: built the 10,000-pair corpus and training runner
+
+- Implemented a local corpus builder, DeBERTa trainer, and Windows PowerShell
+  runner in `experiments/windows_description_training/`. The Python trainer
+  supports frozen-head training and selective encoder fine-tuning. Its
+  evaluation records a TF-IDF baseline and can run the Rust rules baseline.
+- Verified the November 16 HISTOR data and CAPGATE source hashes. The faster
+  Hugging Face mirror matched the dated manifest. Prepared 10,000 unique
+  normalized real-history training pairs and 2,304 controlled examples.
+  Validation and internal testing each contain 1,500 separate weak-labeled
+  examples. There are 139 distinct CAPGATE external pairs after normalization.
+- Checked split hashes and non-overlapping publishers and pair fingerprints
+  across all 15,443 records. The Apple GPU smoke test passed forward,
+  backward, save, reload, and prediction parity.
+- Packaged the standalone Windows runner and validated ZIP integrity. The
+  PowerShell entry point has not run on Windows here.
+- Fine-tuned the last DeBERTa encoder layer and classifier for one epoch on
+  the Mac GPU using all 12,304 training rows. Training and evaluation took
+  339 seconds before ZIP packaging. The external review counts were
+  9 of 11 broader and 93 of 128 benign for DeBERTa, 0 and 2 for TF-IDF,
+  and 7 and 76 for the Rust rules.
+- The model ZIP passed integrity checks. The exported checkpoint reloaded
+  on CPU and reproduced a saved Apple GPU prediction. Transformers logged
+  a tokenizer warning during reload; token IDs matched the original tokenizer
+  across the entire external set. The candidate remains offline because
+  of its benign review rate and limited independent labels.
+
+**Commits:** Uncommitted.
+
+## 2026-11-21: browser-only training handoff option
+
+- Added a ChatGPT Go prompt that requests a downloadable PowerShell and
+  Python runner for the existing Windows training specification. The friend
+  can execute the runner in PowerShell and return the resulting ZIP.
+- Checked OpenAI's Go and data analysis documentation. The chat can help
+  create files and inspect public samples; the local training step runs
+  on the Windows GPU. No runner or model was executed in this pass.
+
+## 2026-11-21: Windows training handoff
+
+- Wrote a copy-paste agent prompt for building at least 10,000 distinct
+  labeled training pairs on the RTX 5060 Windows laptop and fine-tuning a
+  DeBERTa text-pair classifier. The prompt covers source hashes, provenance,
+  disjoint test sets, GPU checks, baselines, and a return archive.
+- Verified HISTOR's November 16 snapshot listing, the NVIDIA laptop
+  specification, and PyTorch's Windows CUDA wheel documentation. No corpus
+  download or training ran on the Mac for this handoff.
+
+## 2026-11-21: broader corpus and text-pair model research
+
+- Verified HISTOR as a source of observed MCP version changes. Its November 9
+  snapshot records 73,198 changes across toolsets. Use its description diffs
+  to build candidates for review and preserve repository and time boundaries.
+  MCP-Eco can supply repository and tool metadata. CAPGATE remains a small
+  independently sourced, rule-labeled evaluation set.
+- Identified the NLI-trained DeBERTa-v3-small cross-encoder as a text-pair
+  baseline. The proposed target is equivalent or narrower access, broader
+  access, or unclear change. Compare with the existing rules and a lightweight
+  classifier using structured permission differences. No training ran here.
+
+## 2026-11-21: diagnosed the description model's feature gap
+
+- Re-extracted the model's Rust features for the 142 external test pairs. Of
+  its six inputs, only the added-operation flag and description length change
+  varied. The flag was present in 1 of 11 expansion-labeled edits and 20 of
+  131 benign-labeled edits.
+- The next experiment should capture changes to scope, resources, destinations,
+  defaults, and restrictions. Compare review recommendations on independently
+  labeled real history before considering automatic enforcement.
+
+## 2026-11-21: trained the description-drift model candidate
+
+- Built 848 description-only pairs with repository-disjoint training,
+  validation, internal testing, and external testing. The splits had 474,
+  116, 116, and 142 pairs. They include 208 historical pairs with AI or
+  rule labels and 640 controlled examples. The external set uses a pinned
+  CAPGATE revision and preserves attribution to originating repositories.
+- Trained the existing Rust-compatible logistic model on 474 pairs with
+  C2 capability expansion as the positive class. Selected a quarantine
+  threshold of 0.80 on validation, with 13 detected expansions and zero
+  false positives. Verified the artifact loads in a disposable database.
+- The internal test had 13 of 57 expansions quarantined and one false
+  quarantine. The external test had zero of 11 flagged changes quarantined
+  and 15 false quarantines. The built-in classifier would send 7 of those
+  11 flagged changes to review, plus 77 of 131 changes labeled benign.
+  Review and automatic quarantine are different decisions.
+- Saved the corpus, checksums, weights, and metric reports under
+  `artifacts/mcp-description-training-2026-11-21`. Kept the candidate out of
+  live enforcement given its external performance.
+
+**Checks:** Twelve pipeline and split tests passed. A fresh run reproduced
+the corpus, manifest, weights, and metrics byte for byte. The first run after
+the provenance change resolved the installed Python package. The documented
+invocation uses the repository source so it picks up the new field.
+
+**Commits:** Uncommitted.
+
+**Open:** Human-reviewed history and better features for scope-only edits
+are needed to assess a future candidate.
+
+## 2026-11-21: verified model handling of description edits
+
+- Added a Rust regression for adaptive training and quarantine on a
+  description-only change, preserving the existing schema-change case.
+  With 72 synthetic labels across three server groups, the adaptive model
+  detected all 12 positive examples in the 24-example validation group
+  and then quarantined an unseen route's changed definition as a
+  `validated_model` decision. The tool was hidden and authorization failed.
+- The stdio gateway suite passed. It covered benign rewording, a newly
+  advertised capability, built-in quarantine, and description-only
+  approval and quarantine with explicit fixture model weights.
+- Queried only model metadata in the local desktop SQLite store in read-only
+  mode. Adaptive quarantine is at its rules-only default with zero labels.
+  There is no loaded optional model and no stored model-decision evidence.
+- Replayed the rules classifier on description-only subsets of the
+  AI-labeled corpora. It flagged 21 of 23 labeled risky edits in 63
+  development pairs and 7 of 8 in 32 held-out pairs. It also flagged
+  17 of 24 held-out edits labeled wording-only. These are development
+  checks for the rules classifier. Human-labeled accuracy remains open.
+
+**Commits:** Uncommitted regression and verification notes.
+
+## 2026-11-21 (afternoon): reconnect recovery and constellation graph
+
+**Done**
+- Reproduced a failed reconnect by opening the same disposable workspace from
+  two engine paths. The new engine rejected the generated sample profile
+  after disconnect because the profile still named the previous executable.
+  A moved preview now generates a separate profile for its current path. The
+  harness row identifies stale managed connections and offers Disconnect.
+- Removed discovery-based disabling of Connect and Disconnect. Operation
+  status and errors now appear above the harness list, and the AI apps panel
+  refreshes route state while MCPs is open.
+- Restored a focusable, independently scrollable MCP description and review
+  pane. Added browser coverage for wheel scrolling and route removal.
+- Replaced the linear graph with branching server constellations and changed
+  the orange UI accents to blue. Canvas marks represent tools grouped by
+  server. The inspector still opens exact tool reviews and call receipts.
+
+**Commits:** Uncommitted.
+
+**Checks:** Production TypeScript build and 50 unit tests passed. The Rust
+suite passed, including the moved-engine regression; its first sandboxed run
+could not bind loopback sockets. The full browser suite passed 49 checks,
+including independent detail scrolling, managed route removal, and dense
+constellation layout. Axe found no WCAG A/AA violations in 18 sampled screens.
+During verification, kept graph node labels at full contrast during search.
+The Apple silicon archive passed bundle, checksum, and ZIP integrity checks.
+
+**Open:** Live Codex and Claude Code config validation, native VoiceOver, and
+120 Hz presentation profiling remain open.
+
+## 2026-11-21 (afternoon): warmer light and dark themes
+
+**Done**
+- Updated the three-tab desktop to use parchment and warm charcoal surfaces,
+  terracotta controls, and locally bundled serif headings.
+- Matched graph connections, node ports, and dialogs to the palette while
+  keeping explicit status labels and green, amber, and red policy states.
+- Extended the existing browser checks to sample all three tabs in dark mode.
+
+**Commits:** Uncommitted.
+
+**Checks:** Production build, all 50 desktop unit tests, and 46 browser
+checks passed. Axe found no WCAG A/AA violations across 17 sampled screens.
+Reviewed light, dark, and compact screenshots. The Apple silicon preview
+passed bundle-signature, checksum, and archive-integrity checks.
+
+**Open:** Native VoiceOver and 120 Hz presentation profiling remain open.
+
+## 2026-11-21 (afternoon): implemented the three-tab DriftGuard frontend
+
+**Done**
+- Replaced the desktop navigation with Graph, MCPs, and Activity. Graph lays
+  out clients, the gateway, and MCP servers on a dotted canvas. It supports
+  keyboard and pointer navigation, search, zoom, and a compact vertical
+  layout. Its inspector opens the matching tool review or exact call receipt.
+- Kept connection configuration, approvals, blocking, and tool review in MCPs.
+  Added independently scrollable catalog and review panes at desktop widths.
+  Grouped call receipts, version history, audit checks, and audit export in
+  Activity. Permission prompts remain available across the three tabs.
+- Reused the React/Tauri renderer and Rust decision APIs. Updated the browser
+  suite for the new navigation and preserved checks against disposable engines.
+  Removed the research laboratory and helper scan from desktop navigation.
+- Built an Apple silicon preview through the existing Rust packager, which
+  includes the Rune viewer.
+
+**Commits:** Uncommitted, alongside earlier workspace changes.
+
+**Checks:** The TypeScript/Vite production build and all 50 desktop unit
+tests passed. The full browser suite passed 46 checks with the isolated Rust
+gateway and the legacy Python fixture bridge. Axe found no WCAG A/AA
+violations across 15 sampled screens. Reviewed desktop and compact screenshots.
+The isolated gateway exercised approval, blocking before dispatch, reapproval,
+precise call receipt selection, and permission allow, deny, and expiry.
+Fixed light-theme contrast and independent scrolling in the large catalog.
+Loopback tests required sandbox escalation. The Apple silicon archive passed
+bundle signature, architecture, checksum, and ZIP integrity checks.
+
+**Open:** Profile presentation pacing on a verified 120 Hz display and run
+native accessibility checks for the redesigned screens. Installed Codex and
+Claude Code were outside the disposable browser test.
+
+## 2026-11-21: spacious three-tab visual direction
+
+- Specified layout, typography, spacing, color, motion, and screen-specific
+  cosmetic details for Graph, MCPs, Activity, and permission dialogs.
+- Added light and dark visual acceptance checks at normal and compact widths,
+  with dense fixtures, keyboard focus, and 200% text coverage. This is a plan
+  update. The new surfaces have yet to be built.
+
+## 2026-11-21: compact frontend with operator controls
+
+- Corrected the frontend program to three tabs. Graph covers routes, MCPs
+  holds configuration and tool decisions, and Activity combines history and
+  audit. Permission dialogs remain available across the shell.
+- Kept decision validation, credentials and audit persistence in Rust.
+  Updated the migration to reuse the existing operator workflows in the app.
+  This pass updates the plan.
+
+## 2026-11-21: two-tab frontend scope
+
+- Revised the frontend program to make Graph and MCPs the only product views.
+  Both are read-only. Configuration, reviews, enforcement, prompt answers,
+  history, and audits move to backend workflows and operator commands.
+- Made CLI parity with the app closed a gate before removing existing controls.
+  Kept the renderer comparison and 120 Hz targets under the smaller scope.
+  This pass updates the plan. Product code and binaries are unchanged.
+
+## 2026-11-21: frontend development program
+
+- Planned an original session-oriented DriftGuard desktop, a responsive web
+  preview, and a read-only web and mobile operator pilot. Kept Tauri as the
+  shipping desktop shell, Rune as the existing native baseline, and assigned
+  a scoped comparison to all seven other requested framework stacks.
+- Defined the 8.33 ms frame budget, a verified 120 Hz hardware acceptance
+  procedure, per-platform accessibility and rollout gates, and the exact
+  repo locations for the first slices. Cross-checked framework capabilities
+  against upstream documentation and reviewed the plan for consistency.
+- Linked the program from project status. Product code and preview binaries
+  were untouched. The plan is uncommitted.
+
+## 2026-11-21: native Rune startup to call evidence
+
+- Built a signed temporary Rune validation executable with a frame callback.
+  Used the packaged engine and the same disposable seven-call workspace.
+- All five first drawn frames contained the seven call rows and selected-call
+  audit references. Process launch to that frame took 732 ms on the first run
+  and a median 115 ms across four repeats (109–121 ms).
+- Compared with the Tauri workflow timings in the integration brief and
+  documented the different app scope and render endpoints. The measurement
+  left tracked product code untouched. Documentation changes are uncommitted.
+
+## 2026-11-21: Tauri startup to populated Call history
+
+- Launched a signed temporary Tauri build five times with the seven-call
+  review store. The first took 1,008 ms from process launch to all seven call
+  rows in WebKit. Four repeats had a median of 494 ms. The second animation
+  frame was reached at 1,029 ms on the first launch and 519 ms across repeats.
+- Verified all five timestamps against distinct launch records. Closed the
+  test processes and returned the disposable workspace to the benchmark
+  directory. Rune's headless capture measures a different endpoint.
+  Local documentation changes are uncommitted.
+
+## 2026-11-21: native Tauri receipt timing
+
+- Built a signed, temporary validation app from the current desktop frontend
+  and packaged engine. Alternated clicks between two recorded calls in the
+  seven-call workspace after the Tauri graph had loaded.
+- Ten samples took a median 10 ms to insert the expected receipt in native
+  WebKit (range 9–11 ms) and 39 ms to the second animation-frame callback
+  (33–40 ms). The second endpoint is a paint opportunity.
+- Closed the validation app and moved the disposable state back to the benchmark
+  directory. Full app startup and physical display timing remain open.
+  Local documentation changes are uncommitted.
+
+## 2026-11-21: immediate Sentinel receipt loading in Tauri
+
+- Removed the fixed 150 ms wait before requesting the selected receipt. The
+  existing route and call refresh triggers still update current eligibility.
+  Changing the selection clears the displayed details and late replies from
+  a previous selection cannot replace the active receipt.
+- In a disposable Chromium harness, the previous code failed when the fixed
+  timer was suppressed. The updated code requested evidence immediately,
+  cleared the old receipt while loading, displayed the new decision, and
+  ignored an intentionally late reply. All 50 desktop tests and the desktop
+  production build passed.
+- Rebuilt the universal DMG and Apple silicon ZIP. Both SHA-256 checks,
+  disk-image verification, and the ZIP integrity check passed.
+- Local changes are uncommitted.
+
+## 2026-11-21: interactive desktop and Rune memory comparison
+
+- Opened the same seven-call fixture in the signed macOS validation build,
+  verified the latest Tauri receipt, and launched the bundled Rune companion
+  from Call history.
+- Collected nine samples in each phase. Median summed RSS was 242.34 MiB
+  for Tauri and its three WebKit processes, and 327.42 MiB after opening Rune.
+  The Rune companion alone had a median RSS of 97.25 MiB.
+- Verified the WebKit workers appeared and exited with the validation session.
+  Closed the validation processes and moved the disposable state back to the
+  benchmark directory. This was a single Apple silicon session, and summed
+  RSS can count shared pages more than once. Interactive startup timings
+  remain open. Local changes are uncommitted.
+
+## 2026-11-21: first and repeat launch measurements
+
+- Repeated the Apple silicon measurements using seven first-and-repeat pairs
+  per operation. Extracted a fresh copy of the signed ZIP for each pair,
+  alternated operation order, and checked that each read or render exposed
+  the same seven-call fixture.
+- The engine snapshot took a median 252.59 ms on a fresh extraction and
+  10.26 ms on immediate repeat. The Rune workspace render took 305.83 ms
+  on first launch and 34.70 ms on repeat. The largest first-run measurements
+  were 565.48 ms and 629.83 ms, respectively.
+- Recorded the method and ranges in the integration brief. The test leaves
+  the cause of the first-launch delay and the matched interactive Tauri
+  comparison open. Local changes are uncommitted.
+
+## 2026-11-21: packaged Rune performance baseline
+
+- Measured the signed Apple silicon preview on macOS 27.2.1 against a disposable
+  store with seven recorded calls. Nine warm, interleaved samples gave medians
+  of 5.43 ms for the engine snapshot, 26.80 ms for the Rune fixture render,
+  and 28.47 ms for the Rune workspace render. The workspace renderer peaked at
+  a median 30.62 MiB RSS for the Rune process. Each workspace accessibility
+  tree had the expected selected call and audit references.
+- The Rune binary and notice account for 11.88 MiB of compressed entries in the
+  Apple silicon ZIP. The first snapshot invocation took 621.18 ms in the
+  warm-up. A repeatable cold-start test and matched interactive Tauri timings
+  and memory measurements remain open.
+- Added the results to the integration brief. Local changes are uncommitted.
+
+## 2026-11-21: native accessibility review and Rune disclosure fix
+
+- Temporarily enabled VoiceOver through System Settings with the owner's
+  permission. In a disposable workspace, selecting a call updated the selected
+  label and receipt in the live macOS accessibility tree. Opening comparison
+  exposed both definition headings while the button kept its collapsed name.
+- Fixed the comparison button to share one visible and accessible label for each
+  state. A keyboard regression reproduced the stale name and now verifies
+  focus and labels after opening and closing. All five Rune tests passed.
+  A release-renderer check confirmed the button was focused and expanded with
+  the hide label, then focused and collapsed with the compare label.
+- Rebuilt the universal DMG and Apple silicon ZIP with the fix. SHA-256 checks
+  passed for both archives, and macOS verified the disk image.
+- Restored VoiceOver to off and closed the QA window. Spoken output and the rotor
+  were unavailable to the automation session, so their review remains open.
+- Local changes are uncommitted.
+
+## 2026-11-21: macOS Rune companion and accessibility verification
+
+- Bundled the pinned Rune executable and its MIT notice with the Rust macOS
+  desktop. The Call history button opens the companion with the current desktop
+  workspace and the bundled read-only engine. The bridge rejects executable,
+  database, and argument overrides and allows one companion at a time.
+- Shared the architecture selection between the desktop, engine, and companion.
+  ZIP and DMG builds sign in temporary staging, which avoided a signing failure
+  caused by Finder metadata on the synced workspace. The archive build checks
+  architecture slices, the notice, and the full application signature.
+- Passed 20 Tauri Rust tests, 50 desktop tests, five Rune tests, and the frontend
+  build. Verified the macOS launch button using a disposable desktop workspace.
+  The archived Apple silicon companion rendered the saved calls, and its
+  accessibility tree contained the selected-call label, comparison control,
+  evidence heading and audit references.
+- Created an ad-hoc-signed Apple silicon ZIP and universal evaluation DMG.
+  The universal build includes arm64 and x86_64 slices in the app, engine,
+  companion, and installer. The disk-image checksum passed after an approved
+  retry with access to macOS disk-image services. Runtime was checked on
+  Apple silicon.
+- macOS 27.2.1 (26B131): the desktop automation session did not activate
+  VoiceOver from the keyboard shortcut, and the System Settings connection
+  timed out. Manual spoken navigation remains open. The validation app and
+  companion were closed after the check.
+- Local changes are uncommitted.
+
+## 2026-11-21: Rust evidence references and connected Rune preview
+
+- Added an ARTEX-inspired projection from each call receipt to its validated
+  audit events for the human baseline, classification, approval, decision, and
+  outcome. The Rust bridge returns references to both desktop renderers.
+- Added `sentinel-preview` to the Rust engine. It reads at most eight recent
+  calls in a single SQLite read transaction, reuses receipt validation, and
+  limits retained definition size. Rune loads it in the background, supports
+  keyboard call selection, and keeps synthetic fixture scenes.
+- Verified 11 targeted Rust tests, five Rune tests, and 50 desktop tests. Rune's
+  debug build, the desktop frontend build, and `git diff --check` passed.
+  A disposable stdio gateway run produced seven receipts with decision and
+  outcome references, and Rune rendered them in a macOS screenshot.
+- The console regression caught a proposed SQLite no-follow flag rejecting
+  macOS paths beneath symlinked `/tmp`. The final implementation uses a regular
+  file check and a read-only open. The first screenshot attempt needed Metal
+  access outside the sandbox. The approved retry rendered the workspace.
+- Local changes are uncommitted. Manual VoiceOver review, comparative renderer
+  measurements, and desktop packaging of Rune remain open.
+
+## 2026-11-21: reopen Rune and VoiceOver, add WorkOS
+
+- Reopened Rune adoption and manual VoiceOver review at the owner's request.
+  Added a macOS CI preview for the pinned Rune project and recorded equivalents
+  to verify in both renderers.
+- Added WorkOS AuthKit to the managed operator roadmap. The integration brief
+  covers staging, read-only state, organization and role checks, and version-bound
+  decisions. No WorkOS environment was provisioned.
+- Recorded MIT notice requirements for Rune reuse and the AGPL-3.0 licensing
+  decision needed for direct ARTEX reuse in the proprietary distribution.
+- Added the [integration brief](RUNE_AND_WORKOS.md) and updated project status.
+  Runtime and CI execution remain deferred from the current implementation pass.
+
+## 2026-11-21: implementation pass across product and research follow-ups
+
+**Done**
+- Added clearer source labels and decision scope in desktop review.
+- Added managed-service tool review and exact hash/revision approval in the
+  administrator CLI. The desktop points to those commands.
+- Added installed-client policy verification, Linux Rust preview packaging and
+  startup CI, SHA-256 manifests for unsigned preview files, and a DMG build
+  option that requires Developer ID signing and validated notarization.
+- Added the alternating load comparison runner and per-session latency reporting.
+- Added a corpus freeze command for two reviewer files and their adjudications.
+
+**Checks:** deferred by request. This entry records changes to source and workflow
+definitions. No new runtime, packaging, benchmark, or research results are claimed.
+
+**Open:** test and debug this pass, run acceptance under installed policies,
+design an authenticated in-app management channel, configure release signing and
+trusted updates, measure longer contention and CPU, and collect human research
+data and run the frozen evaluations.
+
 ## 2026-11-21: consolidated project status
 
 - Added [PROJECT_STATUS.md](PROJECT_STATUS.md) with completed engineering,

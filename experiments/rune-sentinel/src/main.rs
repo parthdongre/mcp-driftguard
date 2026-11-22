@@ -1,11 +1,13 @@
-//! A fixture-only read-only viewer. No gateway, database, credentials or policy writes.
+//! A read-only viewer for fixture or workspace Sentinel evidence.
 #![forbid(unsafe_code)]
 
 use rune::tok::{self, type_};
-use rune::{AppSpec, Cx, El, ScrollSpec, TextStyle, col, row, text};
+use rune::{AppSpec, Cx, El, Latest, ScrollSpec, TextStyle, col, row, text};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::Command;
 
 const FIXTURE: &str =
     include_str!("../../../rust-version/tests/fixtures/sentinel-evidence-v1.json");
@@ -52,13 +54,82 @@ struct Evidence {
     definition: Option<Value>,
     approved_definition: Option<Value>,
     current_policy: String,
+    #[serde(default)]
+    evidence_links: Vec<EvidenceLink>,
+    #[serde(default)]
+    definitions_omitted: bool,
 }
+#[derive(Clone, Deserialize)]
+struct EvidenceLink {
+    relation: String,
+    event_id: i64,
+}
+#[derive(Deserialize)]
+struct CallSummary {
+    id: u64,
+    source: String,
+    tool: String,
+    state: String,
+}
+#[derive(Deserialize)]
+struct CallEntry {
+    call: CallSummary,
+    evidence: Evidence,
+}
+#[derive(Deserialize)]
+struct Snapshot {
+    schema_version: u32,
+    calls: Vec<CallEntry>,
+}
+#[derive(Deserialize)]
+struct BridgeResponse {
+    ok: bool,
+    data: Snapshot,
+}
+
+fn load_snapshot(
+    engine: Option<PathBuf>,
+    db: Option<PathBuf>,
+) -> Result<Vec<CallEntry>, &'static str> {
+    let (Some(engine), Some(db)) = (engine, db) else {
+        return Err("Set both DRIFTGUARD_RUNE_ENGINE and DRIFTGUARD_RUNE_DB.");
+    };
+    if !engine.is_absolute() || !db.is_absolute() {
+        return Err("Use absolute paths for the DriftGuard engine and review database.");
+    }
+    let output = Command::new(engine)
+        .arg("--db")
+        .arg(db)
+        .arg("sentinel-preview")
+        .output()
+        .map_err(|_| "Could not start the DriftGuard engine. Check the executable path.")?;
+    if !output.status.success() {
+        return Err(
+            "Could not read the snapshot. Choose an accessible review database created by a current DriftGuard engine.",
+        );
+    }
+    let response: BridgeResponse = serde_json::from_slice(&output.stdout)
+        .map_err(|_| "Could not read the engine response. Use a compatible DriftGuard engine.")?;
+    if !response.ok || response.data.schema_version != 1 || response.data.calls.len() > 8 {
+        return Err("Unsupported Sentinel snapshot. Use a compatible DriftGuard engine.");
+    }
+    Ok(response.data.calls)
+}
+
 #[derive(Deserialize)]
 struct Fixtures {
     cases: BTreeMap<String, Evidence>,
 }
+type WorkspaceSnapshot = Result<Vec<CallEntry>, &'static str>;
+
+enum Source {
+    Fixture(Evidence),
+    Loading(Latest<WorkspaceSnapshot>),
+    Workspace(WorkspaceSnapshot),
+}
 struct State {
-    evidence: Evidence,
+    source: Source,
+    selected: usize,
     expanded: bool,
 }
 impl State {
@@ -66,8 +137,32 @@ impl State {
         let fixtures: Fixtures =
             serde_json::from_str(FIXTURE).expect("valid synthetic evidence fixture");
         Self {
-            evidence: fixtures.cases[scene].clone(),
+            source: Source::Fixture(fixtures.cases[scene].clone()),
+            selected: 0,
             expanded: false,
+        }
+    }
+
+    fn from_environment() -> Self {
+        let engine = std::env::var_os("DRIFTGUARD_RUNE_ENGINE").map(PathBuf::from);
+        let db = std::env::var_os("DRIFTGUARD_RUNE_DB").map(PathBuf::from);
+        if engine.is_none() && db.is_none() {
+            return Self::scene("allowed");
+        }
+        let request = Latest::default();
+        request.request((engine, db), |(engine, db)| load_snapshot(engine, db));
+        Self {
+            source: Source::Loading(request),
+            selected: 0,
+            expanded: false,
+        }
+    }
+
+    fn evidence(&self) -> Option<&Evidence> {
+        match &self.source {
+            Source::Fixture(evidence) => Some(evidence),
+            Source::Workspace(Ok(calls)) => calls.get(self.selected).map(|entry| &entry.evidence),
+            Source::Loading(_) | Source::Workspace(Err(_)) => None,
         }
     }
 }
@@ -140,26 +235,92 @@ fn definition(key: &str, label: &str, value: Option<&Value>) -> El {
                 .child(line(preview(value))),
         )
 }
+fn evidence_link_label(relation: &str) -> &str {
+    match relation {
+        "human_baseline" => "Human baseline",
+        "change_classification" => "Change classification",
+        "version_approval" => "Version approval",
+        "call_decision" => "Call decision",
+        "call_outcome" => "Call outcome",
+        _ => "Recorded event",
+    }
+}
+
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok::theme(true);
     cx.foreground(t.text);
     cx.web_focus();
     cx.focus_ring(2.0, 3.0, tok::accent(0, true));
-    let evidence = &s.evidence;
-    let mut content = col()
+    col()
         .w_full()
-        .gap(14.0)
-        .padding(24.0)
-        .child(
-            text("Sentinel · Call evidence")
-                .font(TextStyle::new(25.0, 600.0))
-                .role("heading")
-                .level(1),
-        )
-        .child(
-            line("Synthetic fixture · independent read-only Rune experiment")
-                .color(t.text_secondary),
-        );
+        .h_full()
+        .fill(t.bg)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(content(s))
+}
+
+fn content(s: &State) -> El {
+    let t = tok::theme(true);
+    let mut content = col().w_full().gap(14.0).padding(24.0).child(
+        text("Sentinel · Call evidence")
+            .font(TextStyle::new(25.0, 600.0))
+            .role("heading")
+            .level(1),
+    );
+    match &s.source {
+        Source::Fixture(_) => {
+            content = content.child(line("Synthetic fixture").color(t.text_secondary));
+        }
+        Source::Loading(_) => return content.child(line("Loading recent calls…").role("status")),
+        Source::Workspace(Err(message)) => return content.child(line(*message).role("status")),
+        Source::Workspace(Ok(calls)) => {
+            content = content.child(heading("Recent calls"));
+            if calls.is_empty() {
+                return content.child(
+                    line("No calls recorded. Reopen this viewer after a call is recorded.")
+                        .role("status"),
+                );
+            }
+            let mut choices = col().w_full().gap(6.0);
+            for (index, entry) in calls.iter().enumerate() {
+                let call = &entry.call;
+                let selected = index == s.selected;
+                let label = format!(
+                    "Call {} · {} · {} · {}",
+                    call.id, call.tool, call.state, call.source
+                );
+                let label = if selected {
+                    format!("Selected · {label}")
+                } else {
+                    label
+                };
+                choices = choices.child(
+                    col()
+                        .key(format!("call-{}", call.id))
+                        .role("button")
+                        .label(label.clone())
+                        .focusable(true)
+                        .w_full()
+                        .padding(8.0)
+                        .radius(6.0)
+                        .fill(if selected { t.control_track } else { t.card })
+                        .on_press(move |state: &mut State| {
+                            if state.selected != index {
+                                state.selected = index;
+                                state.expanded = false;
+                            }
+                        })
+                        .child(line(label)),
+                );
+            }
+            content = content.child(choices);
+        }
+    }
+    let Some(evidence) = s.evidence() else {
+        return content;
+    };
     if let Some(receipt) = evidence.receipt.as_ref().filter(|r| r.version == 1) {
         let decision = match receipt.decision.as_str() {
             "allowed" => "Allowed",
@@ -230,11 +391,32 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             "Detailed decision evidence unavailable for this call.",
         ));
     }
+    if !evidence.evidence_links.is_empty() {
+        let mut links = col().w_full().gap(6.0).child(heading("Audit references"));
+        for link in &evidence.evidence_links {
+            links = links.child(line(format!(
+                "{} · Event {}",
+                evidence_link_label(&link.relation),
+                link.event_id
+            )));
+        }
+        content = content.child(links);
+    }
+    if evidence.definitions_omitted {
+        content = content.child(
+            line("Large definitions were omitted from this workspace snapshot.").role("status"),
+        );
+    }
+    let definitions_label = if s.expanded {
+        "Hide retained tool definitions"
+    } else {
+        "Compare retained tool definitions"
+    };
     content = content.child(
         col()
             .key("definitions-toggle")
             .role("button")
-            .label("Compare retained tool definitions")
+            .label(definitions_label)
             .expanded(s.expanded)
             .focusable(true)
             .w_full()
@@ -242,11 +424,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .radius(6.0)
             .fill(t.control_track)
             .on_press(|s: &mut State| s.expanded = !s.expanded)
-            .child(line(if s.expanded {
-                "Hide retained tool definitions"
-            } else {
-                "Compare retained tool definitions"
-            })),
+            .child(line(definitions_label)),
     );
     if s.expanded {
         content = content.child(
@@ -267,22 +445,30 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 )),
         );
     }
-    content = content.child(col().w_full().gap(10.0).padding(18.0).fill(t.card).radius(8.0)
-        .child(heading("Current version eligibility"))
+    content.child(col().w_full().gap(10.0).padding(18.0).fill(t.card).radius(8.0)
+        .child(heading(if matches!(&s.source, Source::Fixture(_)) { "Current version eligibility" } else { "Version eligibility at snapshot" }))
         .child(line(eligibility(&evidence.current_policy)))
-        .child(line("This checks the route and version now. Request rules, permissions, credentials and session checks apply to a new call.").color(t.text_secondary)))
-        .child(line("A received response establishes observation at the configured upstream boundary; it does not establish external side effects.").color(t.text_secondary));
-    col()
-        .w_full()
-        .h_full()
-        .fill(t.bg)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(content)
+        .child(line("Request rules, permissions, credentials and session checks apply to a new call.").color(t.text_secondary)))
+        .child(line("A received response records a reply from the configured upstream.").color(t.text_secondary))
 }
 fn main() {
     rune::run(AppSpec::<State> {
+        setup: Some(|state, waker| {
+            if let Source::Loading(request) = &mut state.source {
+                request.set_waker(waker);
+            }
+        }),
+        poll: Some(|state, _, tx| {
+            let Source::Loading(request) = &state.source else {
+                return false;
+            };
+            let Some(snapshot) = request.take() else {
+                return false;
+            };
+            state.source = Source::Workspace(snapshot);
+            tx.instant();
+            true
+        }),
         scenes: &[
             ("allowed", |s| *s = State::scene("allowed")),
             ("denied", |s| *s = State::scene("denied")),
@@ -296,7 +482,7 @@ fn main() {
         ..AppSpec::new(
             "Sentinel evidence · Rune experiment",
             (1100.0, 900.0),
-            || State::scene("allowed"),
+            State::from_environment,
             view,
         )
     });

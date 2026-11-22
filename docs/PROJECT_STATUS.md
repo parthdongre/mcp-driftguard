@@ -19,7 +19,7 @@ This snapshot consolidates the work journal, source history, and test reports. C
 | Desktop usability | Connection graph, security review, activity, settings, approval prompts, tray notifications and live refresh. System-enforcement notice reads installed policy files. Schema blocks can take keyboard focus. The blocking flow has an audit report and six screenshots. |
 | macOS distribution | Evaluation DMG with Intel and Apple silicon packaging, setup/uninstall, policy preflight and rollback, service and sample-tool upgrade checks, and artifact checksums. The latest journaled DMG includes the Claude connection-status fix and first-review UX change. Its reported checksum starts with `39028704`. |
 | Performance | Indexed call evidence lookups, shorter SQLite lock retries under contention, and repeatable benchmark scripts with provider counts and audit verification. |
-| Experiments | An ARTEX-inspired evidence design was implemented directly in DriftGuard. A standalone read-only Rune viewer explored the same receipt data and passed four headless tests. The owner closed production Rune adoption and VoiceOver review in the journal. |
+| Experiments | An ARTEX-inspired evidence design was implemented directly in DriftGuard. The macOS Rust desktop package includes a Rune companion that opens a read-only recent-call snapshot from Call history and displays the same validated audit references as Tauri. The owner reopened production Rune adoption and VoiceOver review on 21 November. |
 
 ## What was verified
 
@@ -35,6 +35,18 @@ This snapshot consolidates the work journal, source history, and test reports. C
 
 [UI and blocking audit](audit/uiux-blocking-2026-11-20/REPORT.md) · [Native interaction record](audit/sentinel-native-interaction.json) · [Lock retry benchmark](audit/sentinel-lock-retry.json) · [100,000-call stress report](audit/sentinel-stress-100000.json) · [Detector evaluation](CHANGE_REVIEW_EVALUATION.md)
 
+## New code awaiting verification
+
+- The review UI labels local gateway and catalog sources and explains decision scope.
+  The MCPs screen shows system gateway enforcement and its administrator commands. The managed
+  CLI exposes the current review and lets an operator pin approval to its hash and revision.
+- The setup binary has a `verify-installed` command for active macOS policies.
+  The Rust desktop preview workflow includes Linux packaging/startup and package hashes.
+  The DMG builder can require Developer ID signing and notarization.
+- `experiments/compare_sentinel_evidence.py` runs paired, alternating engine benchmarks
+  and retains per-session latency spread. `experiments/freeze_reviewed_corpus.py`
+  validates the reviewed corpus, then writes a frozen split and hashes.
+
 ## Still to do
 
 | Priority | Work | Completion condition |
@@ -44,8 +56,12 @@ This snapshot consolidates the work journal, source history, and test reports. C
 | 3 | **Clarify route and protection scope** | Label managed, catalog-only and system-enforced entries in plain language. Explain what Deny, Quarantine and Block across harnesses affect. First-review purpose and input-contract disclosure are already implemented. |
 | 4 | **Verify and ship the release** | Run the current build's native workflows and installer on the intended platforms, especially Windows and Linux. Review the authorization, IPC, credentials and recovery paths independently. Complete production signing/notarization, trusted updates, rollback and artifact provenance. The evaluation package has local build verification. |
 | 5 | **Finish performance validation** | Repeat controlled stress comparisons on the current build and measure CPU, fairness and lock behavior with sustained contention. The earlier results cover successful stdio calls on one Mac. |
-| 6 | **Finish the paper evidence** | Expand the eligible natural-history corpus to at least 30 contributing repositories and target at least 500 independently labeled transitions. Use two human annotators, adjudicate disagreements, freeze source and label manifests, and report agreement. Run repository-disjoint, temporal, and independent external evaluation with calibrated baselines, uncertainty and false-prompt costs. Run the reviewer-comprehension study before claiming the evidence UI helps people decide. Refresh the literature review before submission. |
+| 6 | **Adopt Rune and review with VoiceOver** | Compare the connected native Sentinel preview with Tauri and complete manual VoiceOver tasks before expanding rollout. |
+| 7 | **Add WorkOS operator sign-in** | Connect AuthKit to a management API with organization and role checks. Verify read-only access first, then add audited version-bound decisions. |
+| 8 | **Finish the paper evidence** | Expand the eligible natural-history corpus to at least 30 contributing repositories and target at least 500 independently labeled transitions. Use two human annotators, adjudicate disagreements, freeze source and label manifests, and report agreement. Run repository-disjoint, temporal, and independent external evaluation with calibrated baselines, uncertainty and false-prompt costs. Run the reviewer-comprehension study before claiming the evidence UI helps people decide. Refresh the literature review before submission. |
 
 The paper acquisition tracker records 494 primary candidates from 11 contributing groups, 227 reference records and zero independent human labels. The separate Rust detector evaluation used a development dataset. Each has its own eligibility and labeling rules. [Paper readiness](PAPER_READINESS.md) · [Paper protocol](PAPER_PROTOCOL.md) · [Reviewer study draft](research/SENTINEL_REVIEW_STUDY.md)
 
 Whole-client MCP policy applies only where the client honors the installed policy. Claude built-in tools, in-process Claude Desktop connectors and execution outside that policy boundary follow different controls. [Managed policy and verification commands](MANAGED_CODEX.md) · [Platform verification](CROSS_PLATFORM_TESTING.md) · [Release gates](RELEASE_READINESS.md)
+
+[Rune adoption, VoiceOver tasks and WorkOS integration](RUNE_AND_WORKOS.md) · [Frontend development program](superpowers/plans/2026-11-21-frontend-development-program.md)

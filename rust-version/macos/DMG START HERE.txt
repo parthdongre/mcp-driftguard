@@ -64,3 +64,5 @@ WHAT TO KNOW
 - This is an evaluation build. See "EVALUATION LICENSE.txt" and "Evaluation ends.txt".
 - Send back: your chip (Apple silicon or Intel), macOS version, which step failed, and the
   exact error text. Do not send passwords or Keychain output.
+
+In the desktop app, open MCP graph → Call history → Open native preview to inspect recent calls from your local workspace. Close and reopen the preview to load the latest calls.

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { request } from './bridge';
+import { hasNativeBridge, request } from './bridge';
 import { formatTime } from './review-utils';
 import type { AuditEvent, BlockPolicyEvidence, GraphRoute, ToolDefinition } from './types';
 import { Dialog } from './Dialog';
@@ -45,11 +45,15 @@ interface Evidence extends CallEvidence {
   blocked_policy?: BlockPolicyEvidence | null;
 }
 
-export function Sentinel({ calls, routes, onRefresh }: {
+export function Sentinel({ calls, routes, onRefresh, initialCallId = null }: {
+  initialCallId?: number | null;
   calls: SentinelCall[]; routes: GraphRoute[]; onRefresh: () => void;
 }) {
+  const [nativeAvailable, setNativeAvailable] = useState(false);
+  const [nativeOpening, setNativeOpening] = useState(false);
+  const [nativeMessage, setNativeMessage] = useState('');
   const [past, setPast] = useState<SentinelCall[]>([]);
-  const [selectedId, select] = useState<number | null>(null);
+  const [selectedId, select] = useState(initialCallId);
   const [filter, setFilter] = useState('');
   const [route, setRoute] = useState('');
   const [session, setSession] = useState('');
@@ -58,7 +62,13 @@ export function Sentinel({ calls, routes, onRefresh }: {
   const [busy, setBusy] = useState(false);
   const [exhausted, setExhausted] = useState(false);
   const [confirm, setConfirm] = useState<'stop' | 'resume' | 'clear' | null>(null);
-  const [evidence, setEvidence] = useState<Evidence | null>(null);
+  const [loadedEvidence, setEvidence] = useState<{ callId: number; details: Evidence } | null>(null);
+  const evidence = loadedEvidence && loadedEvidence.callId === selectedId ? loadedEvidence.details : null;
+  const selectCall = (id: number | null) => {
+    if (id === selectedId) return;
+    setEvidence(null);
+    select(id);
+  };
   const records = [...new Map([...past, ...calls].map(call => [call.id, call])).values()].sort((a,b) => b.id-a.id);
   const managed = routes.filter(item => item.kind === 'gateway');
   const chosen = managed.find(item => item.source_id === route);
@@ -68,18 +78,31 @@ export function Sentinel({ calls, routes, onRefresh }: {
   const selectedState = selected?.state;
   const policyKey = routes.map(item => item.source_id + ':' + item.stopped).join('|');
   useEffect(() => {
-    setEvidence(null);
-  }, [selectedId]);
+    if (!hasNativeBridge()) return;
+    let active = true;
+    void request<{ available: boolean }>({ action: 'native_sentinel_status' })
+      .then(({ available }) => { if (active) setNativeAvailable(available); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+  const openNative = async () => {
+    setNativeOpening(true);
+    setNativeMessage('');
+    try {
+      await request({ action: 'open_native_sentinel' });
+      setNativeMessage('Native Sentinel preview opened.');
+    } catch (failure) {
+      setNativeMessage(failure instanceof Error ? failure.message : String(failure));
+    } finally { setNativeOpening(false); }
+  };
   useEffect(() => {
     if (!selectedId) return;
     let active = true;
     setError('');
-    const timer = window.setTimeout(() => {
-      void request<Evidence>({ action: 'sentinel_evidence', call_id: selectedId })
-        .then(value => { if (active) setEvidence(value); })
-        .catch(failure => { if (active) setError(String(failure.message ?? failure)); });
-    }, 150);
-    return () => { active = false; window.clearTimeout(timer); };
+    void request<Evidence>({ action: 'sentinel_evidence', call_id: selectedId })
+      .then(details => { if (active) setEvidence({ callId: selectedId, details }); })
+      .catch(failure => { if (active) setError(String(failure.message ?? failure)); });
+    return () => { active = false; };
   }, [selectedId, selectedState, calls, policyKey]);
   const update = async () => {
     if (!confirm) return;
@@ -87,7 +110,7 @@ export function Sentinel({ calls, routes, onRefresh }: {
     try {
       if (confirm === 'clear') {
         await request({ action: 'sentinel_clear' });
-        setPast([]); select(null); setExhausted(false);
+        setPast([]); selectCall(null); setExhausted(false);
       } else if (chosen) {
         await request({ action: confirm === 'stop' ? 'sentinel_stop' : 'sentinel_resume', server_id: chosen.source_id });
       }
@@ -107,8 +130,14 @@ export function Sentinel({ calls, routes, onRefresh }: {
     <div className="sentinel-header">
       <div><h2 id="sentinel-heading">Call history</h2>
         </div>
-      <button className="button subtle" onClick={() => setConfirm('clear')} disabled={!records.length}>Clear call history</button>
+      <div className="sentinel-header-actions">
+        {nativeAvailable ? <button className="button subtle" onClick={() => void openNative()} disabled={nativeOpening}>
+          Open native preview
+        </button> : null}
+        <button className="button subtle" onClick={() => setConfirm('clear')} disabled={!records.length}>Clear call history</button>
+      </div>
     </div>
+    {nativeAvailable ? <p className={nativeMessage ? 'sentinel-message' : 'sr-only'} role="status">{nativeMessage}</p> : null}
     <div className="sentinel-toolbar">
       <select aria-label="Managed route" value={route} onChange={event => { setRoute(event.target.value); setSession(''); }}>
         <option value="">All managed routes</option>
@@ -129,7 +158,7 @@ export function Sentinel({ calls, routes, onRefresh }: {
     </div>
     {error ? <p className="form-error sentinel-message" role="alert">{error}</p> : null}
     {visible.length ? <ol className="sentinel-calls">
-      {visible.map(call => <li key={call.id}><button className="sentinel-call" aria-pressed={selectedId === call.id} onClick={() => select(call.id)}>
+      {visible.map(call => <li key={call.id}><button className="sentinel-call" aria-pressed={selectedId === call.id} onClick={() => selectCall(call.id)}>
         <span><strong>{call.tool}</strong><small>{call.source} · {formatTime(call.started_at)}</small></span>
         <span className="sentinel-state" data-state={call.state}>{call.state}</span>
       </button></li>)}
@@ -149,7 +178,7 @@ export function Sentinel({ calls, routes, onRefresh }: {
       <p>Gateway session {selected.session.slice(0, 8)}{selected.revision ? ` · Review revision ${selected.revision}` : ''}</p>
       {selected.previous_success ? <p>
         Last successful call <button className="text-button" disabled={!records.some(call => call.id === selected.previous_success)}
-          onClick={() => select(selected.previous_success)}>#{selected.previous_success}</button>
+          onClick={() => selectCall(selected.previous_success)}>#{selected.previous_success}</button>
         {selected.sha256 && selected.previous_sha256 && selected.sha256 !== selected.previous_sha256 ? ' · Definition changed since that call.' : ''}
       </p> : null}
       {evidence?.changes.length ? <details><summary>Recorded changes before this call</summary><ul>

@@ -313,6 +313,40 @@ contain weights and thresholds. DriftGuard records the artifact hash, score,
 and action in Security activity. The project ships without trained weights
 for this feature.
 
+### Description-only training experiment
+
+The reproducible experiment builds four repository-disjoint splits from
+DriftGuard's AI-labeled history, controlled examples, and CAPGATE's
+rule-labeled maintainer history. CAPGATE is reserved for external testing.
+Each pair changes only the description. The positive class is a change in
+advertised capabilities (C2).
+
+From the repository root, use the project's Python environment and a built
+release engine.
+
+```sh
+export PYTHONPATH="$PWD/src"
+revision=a7937dfdd2cea370bd5063307b635168c8429aba
+input=$(mktemp)
+curl -fsSL "https://raw.githubusercontent.com/TANG-YB/mcp-rugpull-dataset/$revision/capgate_dataset.json" -o "$input"
+output=artifacts/mcp-description-training-reproduction
+.venv/bin/python rust-version/build_description_corpus.py --capgate "$input" --output "$output"
+.venv/bin/python rust-version/train_decision_model.py \
+  --engine rust-version/target/release/driftguard-rust \
+  --train "$output/train.jsonl" --validation "$output/validation.jsonl" \
+  --test "internal=$output/test.jsonl" --test "capgate=$output/external.jsonl" \
+  --id mcp-description-drift-v1 --positive-label C2 --allow-max 0 \
+  --quarantine-min 0.8 --calibrate-quarantine \
+  --output "$output/model.json" --report "$output/report.json"
+```
+
+The builder pins the input checksum, records source attribution in the
+dataset, and writes a manifest with the split counts and hashes. The trainer
+uses validation to choose the threshold and loads the resulting artifact into
+a disposable database to verify compatibility. A candidate that passes that
+validation may still fail on external history. See the work journal for the
+November 21 experimental results. [CAPGATE corpus](https://github.com/TANG-YB/mcp-rugpull-dataset)
+
 ### XGBoost and MiniLM evaluation
 
 Use three labeled pair JSONL files with separate repositories in each split.

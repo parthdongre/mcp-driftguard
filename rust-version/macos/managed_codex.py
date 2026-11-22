@@ -461,12 +461,14 @@ def service_request(paths, state, action, **fields):
     return reply["data"]
 
 
-def decide_tool(paths, state, command, server, tool):
+def decide_tool(paths, state, command, server, tool, *, expected_sha256=None, expected_revision=None):
     """Approve, block or unblock one tool of one managed route. Approval binds to the exact
     definition shown, so a tool that changes between looking and approving is refused."""
     def request(action, **fields):
         return service_request(paths, state, action, **fields)
     source = f"gateway:direct:{server}"
+    if command == "review":
+        return request("review", server_id=source, tool_name=tool)
     if command == "block":
         request("block_tool_all", server_id=source, tool_name=tool)
         return {"server_id": server, "tool": tool, "blocked": True}
@@ -476,6 +478,10 @@ def decide_tool(paths, state, command, server, tool):
                 "note": "The tool is not trusted again until you approve its current version."}
     request("check_gateway_server", server_id=server)
     review = request("review", server_id=source, tool_name=tool)
+    if expected_sha256 is not None and (
+        review["sha256"] != expected_sha256 or review["revision"] != expected_revision
+    ):
+        raise ValueError("The managed tool version changed. Review its current definition before approving.")
     if review["status"] == "quarantined":
         raise ValueError("This version is quarantined and cannot be approved. Review it before changing anything.")
     request("approve", server_id=source, tool_name=tool,
@@ -574,12 +580,16 @@ def main():
     commands.add_parser("disable", help="Restore the saved Codex policy and remove the Claude Code policy")
     commands.add_parser("disable-claude", help="Remove only the Claude Code policy")
     commands.add_parser("tools", help="List tools on managed routes with their status").add_argument("server", nargs="?")
-    for verb, text in (("approve", "Approve the current version of one tool"),
-                       ("block", "Block one tool for every Codex session"),
+    for verb, text in (("review", "Show the current managed tool review"),
+                       ("approve", "Approve the current version of one tool"),
+                       ("block", "Block one tool across managed client routes"),
                        ("unblock", "Lift a block (the tool then needs approval again)")):
         decision = commands.add_parser(verb, help=text)
         decision.add_argument("server")
         decision.add_argument("tool")
+        if verb == "approve":
+            decision.add_argument("--expected-sha256")
+            decision.add_argument("--expected-revision", type=int)
     commands.add_parser("remove", help="Restore the Codex policy, then delete the service and its files")
     commands.add_parser("status", help="Report service and policy files")
     commands.add_parser("routes", help="List routes registered with the managed gateway")
@@ -624,8 +634,15 @@ def main():
             }))
         elif options.command == "tools" and state is not None:
             print(json.dumps(list_tools(paths, state, options.server)))
-        elif options.command in ("approve", "block", "unblock") and state is not None:
-            print(json.dumps(decide_tool(paths, state, options.command, options.server, options.tool)))
+        elif options.command in ("review", "approve", "block", "unblock") and state is not None:
+            expected_sha256 = getattr(options, "expected_sha256", None)
+            expected_revision = getattr(options, "expected_revision", None)
+            if (expected_sha256 is None) != (expected_revision is None):
+                raise ValueError("Provide both the reviewed SHA-256 and revision.")
+            print(json.dumps(decide_tool(
+                paths, state, options.command, options.server, options.tool,
+                expected_sha256=expected_sha256, expected_revision=expected_revision,
+            )))
         elif options.command == "remove":
             remove_installation(paths)
             print("DriftGuard's service, policy changes and files were removed.")

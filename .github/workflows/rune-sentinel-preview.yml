@@ -1,0 +1,39 @@
+name: Rune Sentinel preview
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'experiments/rune-sentinel/**'
+      - 'rust-version/tests/fixtures/sentinel-evidence-v1.json'
+      - '.github/workflows/rune-sentinel-preview.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  macos-preview:
+    runs-on: macos-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: experiments/rune-sentinel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the preview toolchain
+        run: |
+          toolchain=$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$toolchain" --profile minimal
+      - name: Verify and build the preview
+        run: |
+          cargo test --locked
+          cargo build --release --locked
+      - name: Retain the native preview and notices
+        uses: actions/upload-artifact@v4
+        with:
+          name: rune-sentinel-macos-preview
+          path: |
+            experiments/rune-sentinel/target/release/sentinel-rune
+            experiments/rune-sentinel/RUNE-LICENSE
+          retention-days: 14
+          if-no-files-found: error

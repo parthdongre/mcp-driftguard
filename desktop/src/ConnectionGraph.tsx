@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { PointerEvent, RefObject } from 'react';
-import type { GraphRoute, GraphTool, ToolRecord } from './types';
+import type { CSSProperties, PointerEvent, RefObject } from 'react';
+import type { GraphRoute, ToolRecord } from './types';
 import type { SentinelCall } from './Sentinel';
 import type { GraphPreferences } from './McpSettings';
 import { gatewayState } from './GatewayServers';
@@ -20,26 +20,15 @@ interface Props {
   demo: boolean;
   native: boolean;
   onConnect: () => void;
+  onInspectRoute: (route: GraphRoute) => void;
   onDemo: () => void;
   searchRef: RefObject<HTMLInputElement | null>;
-  onActivity: (source: string, tool: string) => void;
-  onEvidence: (source: string, tool: string, view: 'definition' | 'history') => void;
+  onActivity: (call: SentinelCall) => void;
+  onReview: (source: string, tool: string) => void;
 }
 
-const pending = new Set(['pending', 'unreviewed', 'review_required']);
-const filters = [
-  ['all', 'All statuses'], ['needs_review', 'Needs review'], ['approved', 'Approved'],
-  ['blocked', 'Blocked'], ['quarantined', 'Quarantined'], ['denied', 'Denied'],
-  ['revoked', 'Revoked'],
-];
-const matches = (tool: GraphTool, filter: string) =>
-  filter === 'all' || (filter === 'needs_review' ? pending.has(tool.status) : tool.status === filter);
 const routeLabel = (route: GraphRoute) =>
   route.client_label || route.client_id || (route.kind === 'review' ? 'Review only' : 'Gateway');
-const toolId = (source: string, name: string) => JSON.stringify([source, name]);
-const serverId = (route: GraphRoute) =>
-  JSON.stringify([route.kind, route.kind === 'gateway' ? route.server_id : route.source_id, route.connection?.id]);
-
 function connectorRoutes(route: GraphRoute): GraphRoute[] {
   if (!route.tools.some(tool => tool.connection)) return [route];
   const groups = new Map<string, GraphRoute>();
@@ -73,379 +62,411 @@ function reviewRoutes(tools: ToolRecord[], sources: Map<string, string>): GraphR
 }
 
 type Point = { x: number; y: number };
-type MapNode = Point & {
-  id: string;
-  label: string;
-  route: GraphRoute;
-  kind: 'server' | 'tool' | 'harness' | 'workspace' | 'gateway';
-  tool?: GraphTool;
-};
-type Tone = 'active' | 'completed' | 'attention';
+type Kind = 'harness' | 'gateway' | 'server';
+type Tone = 'approved' | 'pending' | 'blocked' | 'neutral';
+type Node = Point & { id: string; label: string; kind: Kind; routes: GraphRoute[]; tone: Tone };
+type Edge = { from: Node; to: Node; dashed: boolean };
 
-interface Cluster {
-  center: Point;
-  radius: number;
-  color: string;
-  server: MapNode;
-  nodes: MapNode[];
+const GATEWAY_ID = 'gateway';
+
+function routeStatus(routes: GraphRoute[]): { label: string; tone: Tone } {
+  if (routes.every(route => route.kind === 'review')) return { label: 'Catalog only', tone: 'neutral' };
+  if (routes.every(route => route.stopped)) return { label: 'Stopped', tone: 'blocked' };
+  const states = routes.flatMap(route => route.tools.map(tool => tool.status));
+  if (states.length && states.every(state => ['blocked', 'denied', 'quarantined'].includes(state))) {
+    return { label: 'Restricted', tone: 'blocked' };
+  }
+  if (states.some(state => ['pending', 'unreviewed', 'review_required'].includes(state))) {
+    return { label: 'Needs review', tone: 'pending' };
+  }
+  if (states.length && states.every(state => state === 'approved') && routes.every(route => route.active && !route.stopped)) {
+    return { label: 'Approved', tone: 'approved' };
+  }
+  if (states.some(state => ['blocked', 'denied', 'quarantined'].includes(state)) || routes.some(route => route.stopped)) {
+    return { label: 'Mixed access', tone: 'pending' };
+  }
+  return { label: routes.some(route => route.active) ? 'Connected' : 'Configured', tone: 'neutral' };
 }
 
-const colors = ['#425382', '#486c75', '#655178', '#57654a', '#756448', '#455e79'];
-const angle = Math.PI * (3 - Math.sqrt(5));
-const routeKey = (route: GraphRoute) => JSON.stringify([serverId(route), route.source_id]);
-const harnessKey = (route: GraphRoute) => route.client_id && route.client_id !== 'direct'
-  ? JSON.stringify(['harness', route.client_id]) : null;
-const workspaceId = 'workspace';
-const gatewayId = 'gateway';
-
-function makeMap(routes: GraphRoute[]) {
-  const groups = routes.map((route, index) => ({
-    route, index, radius: Math.max(45, Math.sqrt(route.tools.length + 1) * 19),
-  })).sort((a, b) => b.radius - a.radius || a.index - b.index);
-  const placed: (Point & { radius: number })[] = [];
-  const clusters = groups.map(({ route, index, radius }): Cluster => {
-    let center: Point = { x: 0, y: 0 };
-    for (let step = 0; ; step++) {
-      const distance = 30 * Math.sqrt(step);
-      const direction = step * angle + index * .13;
-      center = { x: Math.cos(direction) * distance * 1.55, y: Math.sin(direction) * distance };
-      if (placed.every(point => Math.hypot(point.x - center.x, point.y - center.y) >= point.radius + radius + 24)) break;
+function topology(routes: GraphRoute[], compact: boolean) {
+  const clients = new Map<string, Node>();
+  const servers = new Map<string, Node>();
+  const edges: Edge[] = [];
+  const managed = routes.filter(route => route.kind === 'gateway');
+  const gateway: Node | undefined = managed.length ? {
+    id: GATEWAY_ID, label: 'DriftGuard Gateway', kind: 'gateway', routes: managed,
+    x: 0, y: 0, tone: 'approved',
+  } : undefined;
+  const append = (group: Map<string, Node>, id: string, label: string, route: GraphRoute, kind: Kind) => {
+    let node = group.get(id);
+    if (!node) {
+      node = { id, label, kind, routes: [], x: 0, y: 0, tone: 'neutral' };
+      group.set(id, node);
     }
-    placed.push({ ...center, radius });
-    const phase = index * angle;
-    const server: MapNode = {
-      ...center, id: routeKey(route), label: route.server_id, route, kind: 'server',
-    };
-    const nodes: MapNode[] = route.tools.map((tool, i) => {
-      const bearing = phase + i * angle;
-      const distance = radius * (.23 + .72 * Math.sqrt((i + .5) / route.tools.length));
-      const irregularity = 1 + .095 * Math.sin(3 * bearing + phase);
-      return {
-        id: toolId(route.source_id, tool.tool_name), label: tool.tool_name, route, tool, kind: 'tool',
-        x: center.x + Math.cos(bearing) * distance * irregularity,
-        y: center.y + Math.sin(bearing) * distance * irregularity,
-      };
-    });
-    return { center, radius, color: colors[index % colors.length], server, nodes };
-  });
-  if (!clusters.length) return { width: 1, height: 1, clusters, nodes: [], links: [] };
-  const left = Math.min(...placed.map(point => point.x - point.radius)) - 26;
-  const top = Math.min(...placed.map(point => point.y - point.radius)) - 26;
-  const right = Math.max(...placed.map(point => point.x + point.radius)) + 26;
-  const bottom = Math.max(...placed.map(point => point.y + point.radius)) + 26;
-  const nodes = clusters.flatMap(cluster => [cluster.server, ...cluster.nodes]);
-  const center = (left + right) / 2;
-  const workspace: MapNode = { id: workspaceId, label: 'Workspace', kind: 'workspace', route: routes[0], x: center, y: top - 48 };
-  const managed = routes.find(route => route.kind === 'gateway');
-  const gateway: MapNode | undefined = managed && {
-    id: gatewayId, label: 'DriftGuard gateway', kind: 'gateway', route: managed, x: center, y: top,
+    node.routes.push(route);
+    return node;
   };
-  const harnesses = new Map<string, MapNode>();
+  const linked = new Set<string>();
+  const connect = (from: Node, to: Node, dashed = false) => {
+    const key = JSON.stringify([from.id, to.id]);
+    if (linked.has(key)) return;
+    linked.add(key);
+    edges.push({ from, to, dashed });
+  };
   for (const route of routes) {
-    const id = harnessKey(route);
-    if (id && !harnesses.has(id)) {
-      harnesses.set(id, { id, label: routeLabel(route), kind: 'harness', route, x: 0, y: top - 15 });
-    }
-  }
-  [...harnesses.values()].forEach((node, index) => {
-    node.x = left + (right - left) * (index + 1) / (harnesses.size + 1);
-    if (gateway && Math.abs(node.x - center) < 40) node.y -= 9;
-  });
-  const links: { from: MapNode; to: MapNode; catalog?: boolean }[] = [];
-  for (const node of harnesses.values()) links.push({ from: workspace, to: node });
-  if (gateway) links.push({ from: workspace, to: gateway });
-  const linkedHarnesses = new Set<string>();
-  for (const { server } of clusters) {
-    const harness = harnesses.get(harnessKey(server.route) ?? '');
-    if (gateway && server.route.kind === 'gateway') {
-      links.push({ from: gateway, to: server });
-      if (harness && !linkedHarnesses.has(harness.id)) {
-        linkedHarnesses.add(harness.id);
-        links.push({ from: harness, to: gateway });
-      }
+    const client = append(clients, JSON.stringify(['client', route.client_id ?? routeLabel(route)]),
+      routeLabel(route), route, 'harness');
+    const server = append(servers, JSON.stringify(['server', route.kind, route.server_id, route.connection?.id]),
+      route.server_id, route, 'server');
+    if (route.kind === 'gateway' && gateway) {
+      connect(client, gateway);
+      connect(gateway, server);
     } else {
-      links.push({ from: harness ?? workspace, to: server, catalog: true });
+      connect(client, server, true);
     }
   }
-  nodes.push(workspace, ...harnesses.values());
-  if (gateway) nodes.push(gateway);
-  const mapTop = top - 68;
-  for (const point of [...nodes, ...clusters.map(cluster => cluster.center)]) {
-    point.x -= left;
-    point.y -= mapTop;
-  }
-  return { width: right - left, height: bottom - mapTop, clusters, nodes, links };
+  // Reserve the center for clients and the gateway. Place larger clusters first
+  // so a large catalog cannot push its smaller neighbors into a column.
+  const groups = [...servers.values()].map(server => ({
+    server,
+    count: server.routes.reduce((count, route) => count + route.tools.length, 0),
+  })).sort((left, right) => right.count - left.count || left.server.id.localeCompare(right.server.id));
+  const hubs = [...clients.values()];
+  const hubRadius = hubs.length > 1 ? Math.max(95, hubs.length * 30) : 90;
+  hubs.forEach((node, index) => {
+    const bearing = index * 2 * Math.PI / hubs.length - Math.PI / 2;
+    node.x = Math.cos(bearing) * hubRadius;
+    node.y = Math.sin(bearing) * hubRadius;
+  });
+  if (gateway) { gateway.x = 0; gateway.y = 0; }
+
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  const palette = ['#627fc3', '#9777bd', '#578c8b', '#99885a', '#698294', '#8e6d9f'];
+  const aspect = compact ? .85 : 1.38;
+  const occupied = [{ x: 0, y: 0, radius: hubRadius + 50 }];
+  const clusters = groups.map(({ server, count }, index) => {
+    server.tone = routeStatus(server.routes).tone;
+    const radius = Math.max(70, 26 + Math.sqrt(count) * 14);
+    for (let step = 1; ; step++) {
+      const bearing = step * goldenAngle + index * .09;
+      const distance = 30 * Math.sqrt(step);
+      server.x = Math.cos(bearing) * distance * aspect;
+      server.y = Math.sin(bearing) * distance;
+      if (occupied.every(other => Math.hypot(server.x - other.x, server.y - other.y) >
+        other.radius + radius + 16)) break;
+    }
+    occupied.push({ x: server.x, y: server.y, radius });
+    const stars = Array.from({ length: count }, (_, tool) => {
+      const bearing = (tool + index) * goldenAngle + .19 * Math.sin(tool * 12.99);
+      const spread = .94 + .1 * Math.sin(tool * 7.31 + index);
+      const distance = radius * (.3 + .64 * Math.sqrt((tool + .5) / count)) * spread;
+      const x = Math.cos(bearing) * distance;
+      const y = Math.sin(bearing) * distance * (.77 + .14 * Math.cos(bearing * 3));
+      return { x, y };
+    });
+    return { server, radius, stars, color: palette[index % palette.length] };
+  });
+  const left = Math.min(...occupied.map(point => point.x - point.radius)) - 38;
+  const right = Math.max(...occupied.map(point => point.x + point.radius)) + 38;
+  const top = Math.min(...occupied.map(point => point.y - point.radius)) - 30;
+  const bottom = Math.max(...occupied.map(point => point.y + point.radius)) + 30;
+  const width = right - left;
+  const height = bottom - top;
+  const nodes = [...hubs, ...(gateway ? [gateway] : []), ...servers.values()];
+  for (const node of nodes) { node.x -= left; node.y -= top; }
+  return { width, height, clusters, edges, nodes };
 }
 
-function MapLines({ layout, tones, matching, selected, fit }: {
-  layout: ReturnType<typeof makeMap>; tones: Map<string, Tone>; matching: Set<string> | null;
-  selected: string; fit: number;
+const edgeColor: Record<Tone | 'gateway', string> = {
+  approved: '#628363', pending: '#ac793a', blocked: '#b9545a', neutral: '#8491a7', gateway: '#6b88c1',
+};
+
+function GraphEdges({ map, selected, matching }: {
+  map: ReturnType<typeof topology>;
+  selected: Node | undefined;
+  matching: Set<string> | null;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const element = canvas.current;
     const context = element?.getContext('2d');
     if (!element || !context) return;
-    const resolution = Math.min(2, 4096 / Math.max(layout.width, layout.height));
-    element.width = Math.ceil(layout.width * resolution);
-    element.height = Math.ceil(layout.height * resolution);
-    context.setTransform(resolution, 0, 0, resolution, 0, 0);
-    for (const { center, color, radius, server, nodes } of layout.clusters) {
-      const glow = context.createRadialGradient(center.x, center.y, 0, center.x, center.y, radius * 1.24);
-      glow.addColorStop(0, color + '55');
+    const ratio = Math.min(window.devicePixelRatio || 1, 2, 4096 / Math.max(map.width, map.height));
+    element.width = Math.ceil(map.width * ratio);
+    element.height = Math.ceil(map.height * ratio);
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    for (const { server, radius, stars, color } of map.clusters) {
+      const dimmed = matching && !matching.has(server.id);
+      context.save();
+      context.translate(server.x, server.y);
+      context.globalAlpha = dimmed ? .3 : 1;
+      const glow = context.createRadialGradient(0, 0, 0, 0, 0, radius * 1.28);
+      glow.addColorStop(0, color + '42');
+      glow.addColorStop(.56, color + '1f');
       glow.addColorStop(1, color + '00');
       context.fillStyle = glow;
-      context.fillRect(center.x - radius * 1.24, center.y - radius * 1.24, radius * 2.48, radius * 2.48);
-      for (const node of nodes) {
-        const tone = tones.get(node.id);
-        const emphasized = tone || selected === node.id || selected === server.id;
-        context.strokeStyle = tone === 'attention' ? '#ff9d9e' : tone ? '#83efdc'
-          : emphasized ? '#a7c7f4' : matching && !matching.has(node.id) ? '#67738c28' : '#9ba8bd57';
-        context.lineWidth = (tone ? 3.2 : emphasized ? 1.5 : .75) / fit;
-        context.shadowColor = tone ? context.strokeStyle : 'transparent';
-        context.shadowBlur = tone ? 15 : 0;
-        const dx = node.x - center.x;
-        const dy = node.y - center.y;
-        const sector = Math.round(Math.atan2(dy, dx) * 4 / Math.PI) * Math.PI / 4;
-        context.beginPath();
-        context.moveTo(center.x, center.y);
-        if (node.kind === 'tool' && Math.hypot(dx, dy) > 46) {
-          context.lineTo(center.x + Math.cos(sector) * radius * .27, center.y + Math.sin(sector) * radius * .27);
+      context.fillRect(-radius * 1.28, -radius * 1.28, radius * 2.56, radius * 2.56);
+      context.strokeStyle = color + '90';
+      context.fillStyle = color;
+      context.lineWidth = 1.2;
+      context.beginPath();
+      for (let index = 0; index < stars.length; index++) {
+        const star = stars[index];
+        let closest = { x: 0, y: 0 };
+        let distance = Math.hypot(star.x, star.y);
+        for (let neighbor = Math.max(0, index - 13); neighbor < index; neighbor++) {
+          const candidate = stars[neighbor];
+          const separation = Math.hypot(star.x - candidate.x, star.y - candidate.y);
+          if (separation < distance) { closest = candidate; distance = separation; }
         }
-        context.lineTo(node.x, node.y);
-        context.stroke();
+        context.moveTo(closest.x, closest.y);
+        context.lineTo(star.x, star.y);
       }
+      context.stroke();
+      context.beginPath();
+      for (const star of stars) {
+        context.moveTo(star.x + 2.7, star.y);
+        context.arc(star.x, star.y, 2.7, 0, 2 * Math.PI);
+      }
+      context.fill();
+      context.restore();
     }
-    for (const { from, to, catalog } of layout.links) {
-      const tone = tones.has(from.id) && tones.get(to.id);
-      context.strokeStyle = tone === 'attention' ? '#ff9d9e' : tone ? '#83efdc'
-        : selected === to.id || selected === from.id ? '#a7c7f4a0' : '#839ac34b';
-      context.lineWidth = (tone ? 3.2 : .8) / fit;
-      context.shadowColor = tone ? context.strokeStyle : 'transparent';
-      context.shadowBlur = tone ? 15 : 0;
-      context.setLineDash(catalog ? [3 / fit, 5 / fit] : []);
-      const midY = (from.y + to.y) / 2;
+    for (const { from, to, dashed } of map.edges) {
+      const related = selected && (from.id === selected.id || to.id === selected.id ||
+        (to.kind === 'gateway' && from.routes.some(route => selected.routes.includes(route))));
+      const visible = !matching || matching.has(from.id) || matching.has(to.id);
+      const tone = to.kind === 'server' ? to.tone : 'gateway';
+      const dx = to.x - from.x;
+      const dy = to.y - from.y;
+      const bend = Math.min(36, Math.hypot(dx, dy) * .1);
+      const bearing = Math.atan2(dy, dx);
+      context.strokeStyle = edgeColor[tone];
+      context.globalAlpha = related && visible ? .88 : dashed ? .1 : .24;
+      context.lineWidth = related ? 2.5 : 1.4;
+      context.setLineDash(dashed ? [6, 8] : []);
       context.beginPath();
       context.moveTo(from.x, from.y);
-      context.bezierCurveTo(from.x, midY, to.x, midY, to.x, to.y);
+      context.quadraticCurveTo(from.x + dx / 2 - Math.sin(bearing) * bend,
+        from.y + dy / 2 + Math.cos(bearing) * bend, to.x, to.y);
       context.stroke();
     }
-  }, [layout, matching, fit, selected, tones]);
-  return <canvas ref={canvas} className="graph-edges" aria-hidden="true" />;
+  }, [map, matching, selected]);
+  return <canvas ref={canvas} className="topology-edges" aria-hidden="true" />;
 }
 
-export function ConnectionGraph({ calls, preferences, routes, tools, sources, loading, error, demo, native, onConnect, onDemo, searchRef, onActivity, onEvidence }: Props) {
+const nodeIcons = { harness: 'overview', gateway: 'shield', server: 'connections' } as const;
+const callLabels: Record<SentinelCall['state'], string> = {
+  active: 'Call running', completed: 'Call completed', blocked: 'Call blocked',
+  failed: 'Call failed', unconfirmed: 'Call unconfirmed',
+};
+
+export function ConnectionGraph({ calls, preferences, routes, tools, sources, loading, error, demo, native,
+  onConnect, onDemo, onInspectRoute, searchRef, onActivity, onReview }: Props) {
   const graph = useMemo(() => {
     const known = new Set(routes?.map(route => route.source_id));
     return [...(routes ?? []), ...reviewRoutes(tools, sources).filter(route => !known.has(route.source_id))]
       .flatMap(connectorRoutes);
   }, [routes, tools, sources]);
-  const layout = useMemo(() => makeMap(graph), [graph]);
-  const nodeMap = useMemo(() => new Map(layout.nodes.map(node => [node.id, node])), [layout]);
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState('all');
-  const [selectedId, setSelected] = useState('');
-  const [showResults, setShowResults] = useState(false);
-  const [followLive, setFollowLive] = useState(preferences.follow);
-  const [zoom, setZoom] = useState(1);
-  const [focus, setFocus] = useState<Point | null>(null);
+  const [resultsOpen, setResultsOpen] = useState(false);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [follow, setFollow] = useState(preferences.follow);
   const [size, setSize] = useState<Point>({ x: 0, y: 0 });
-  const [dragging, setDragging] = useState(false);
+  const compact = size.x > 0 && size.x < 590;
+  const map = useMemo(() => topology(graph, compact), [graph, compact]);
+  const [offset, setOffset] = useState<Point>({ x: 0, y: 0 });
+  const [zoom, setZoom] = useState(1);
   const viewport = useRef<HTMLDivElement>(null);
-  const playedCall = useRef<number | null>(null);
-  const [cinematic, setCinematic] = useState<number | null>(null);
-  const drag = useRef<{ origin: Point; focus: Point } | null>(null);
-  const selected = nodeMap.get(selectedId);
-  const latest = calls.find(call => call.state === 'active') ?? calls.find(call => call.state !== 'unconfirmed');
-  const latestNode = latest && nodeMap.get(toolId(latest.source, latest.tool));
-  const latestIsRecent = latest && (latest.state === 'active' ||
-    Date.now() - Date.parse(latest.ended_at ?? latest.started_at) < 15000);
-  const focusId = followLive && preferences.highlight && latestIsRecent ? latestNode?.id : undefined;
+  const drag = useRef<{ start: Point; origin: Point } | null>(null);
+  const nextOffset = useRef<Point | null>(null);
+  const frame = useRef<number | null>(null);
+  const latest = calls.find(call => call.state === 'active') ?? calls[0];
+  const recent = latest && (latest.state === 'active' || Date.now() - Date.parse(latest.ended_at ?? latest.started_at) < 15000);
+  const followed = follow && preferences.highlight && recent
+    ? map.nodes.find(node => node.kind === 'server' && node.routes.some(route => route.source_id === latest.source))
+    : undefined;
+  const selected = map.nodes.find(node => node.id === selectedId) ?? followed ?? map.nodes.find(node => node.kind === 'server');
+  const term = query.trim().toLowerCase();
+  const results = useMemo(() => term ? map.nodes.filter(node => node.label.toLowerCase().includes(term)
+    || (node.kind === 'server' && node.routes.some(route =>
+      route.tools.some(tool => tool.tool_name.toLowerCase().includes(term))))) : [], [map, term]);
+  const matching = useMemo(() => term ? new Set(results.map(node => node.id)) : null, [term, results]);
+  const fit = Math.max(.04, Math.min(1.35, (size.x - 28) / map.width, (size.y - 24) / map.height));
+  const scale = fit * zoom;
 
   useEffect(() => {
     const element = viewport.current;
     if (!element) return;
-    const resize = new ResizeObserver(([entry]) => setSize({ x: entry.contentRect.width, y: entry.contentRect.height }));
-    resize.observe(element);
-    return () => resize.disconnect();
+    const observer = new ResizeObserver(([entry]) => {
+      setSize({ x: entry.contentRect.width, y: entry.contentRect.height });
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
   }, [graph.length > 0]);
 
+  useEffect(() => () => {
+    if (frame.current !== null) cancelAnimationFrame(frame.current);
+  }, []);
 
-  const term = query.trim().toLocaleLowerCase();
-  const results = layout.nodes.filter(node => (
-    (!term || [node.label, node.route.server_id, routeLabel(node.route)].some(label => label.toLocaleLowerCase().includes(term))) &&
-    (filter === 'all' || !!node.tool && matches(node.tool, filter))
-  ));
-  const searching = Boolean(term || filter !== 'all');
-  const matching = searching ? new Set(results.map(node => node.id)) : null;
-  const toolbarInset = size.x < 550 ? 110 : 64;
-  const fit = Math.max(.01, Math.min(size.x / layout.width, (size.y - toolbarInset) / layout.height));
-  const scale = fit * zoom;
-  const center = focus ?? { x: layout.width / 2, y: layout.height / 2 };
-  const offset = { x: size.x / 2 - center.x * scale, y: (size.y + toolbarInset) / 2 - center.y * scale };
-  const callId = latest?.id;
-  useEffect(() => {
-    if (!focusId || callId === undefined || size.x === 0 || playedCall.current === callId) return;
-    const tool = nodeMap.get(focusId);
-    const server = tool && nodeMap.get(routeKey(tool.route));
-    if (!tool || !server) return;
-    playedCall.current = callId;
-    const distance = Math.hypot(server.x - tool.x, server.y - tool.y);
-    const framing = Math.min(size.x, size.y - toolbarInset) / (Math.max(distance, 55) * fit * 2.3);
-    setCinematic(callId);
-    setZoom(Math.min(2.8, Math.max(1.3, framing)));
-    setFocus({ x: (tool.x + server.x) / 2, y: (tool.y + server.y) / 2 });
-  }, [callId, focusId, fit, nodeMap, size.x, size.y, toolbarInset]);
-
-  useEffect(() => {
-    if (cinematic === null) return;
-    const timer = window.setTimeout(() => setCinematic(null), 1650);
-    return () => window.clearTimeout(timer);
-  }, [cinematic]);
-  const tones = new Map<string, Tone>();
-  if (preferences.highlight) {
-    for (const call of [...calls].reverse()) {
-      if (call.state === 'unconfirmed' || (call.state !== 'active' &&
-        Date.now() - Date.parse(call.ended_at ?? call.started_at) >= 15000)) continue;
-      const node = nodeMap.get(toolId(call.source, call.tool));
-      if (!node) continue;
-      const tone = call.state === 'active' || call.state === 'completed' ? call.state : 'attention';
-      const server = routeKey(node.route);
-      for (const id of [node.id, server, workspaceId, gatewayId, harnessKey(node.route)].filter((id): id is string => id !== null)) {
-        if (tones.get(id) !== 'active') tones.set(id, tone);
-      }
-    }
-  }
-
-  const centerNode = (node: MapNode) => {
-    setCinematic(null);
-    setSelected(node.id);
-    setFocus(node);
-    if (showResults) setZoom(previous => Math.max(1.5, previous));
-    setShowResults(false);
-    setFollowLive(false);
+  const select = (node: Node, center = false) => {
+    setSelectedId(node.id);
+    setResultsOpen(false);
+    setFollow(false);
+    if (center) setOffset({
+      x: map.width * scale > size.x ? (map.width / 2 - node.x) * scale : 0,
+      y: map.height * scale > size.y ? (map.height / 2 - node.y) * scale : 0,
+    });
   };
-  const adjustZoom = (value: number) => {
-    setCinematic(null);
-    setFollowLive(false);
-    setZoom(Math.min(8, Math.max(.65, value)));
+  const resizeGraph = (next: number) => {
+    setZoom(Math.max(.7, Math.min(8, next)));
   };
   const startPan = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || (event.target as Element).closest('button')) return;
-    drag.current = { origin: { x: event.clientX, y: event.clientY }, focus: center };
+    drag.current = { start: { x: event.clientX, y: event.clientY }, origin: offset };
     event.currentTarget.setPointerCapture(event.pointerId);
   };
   const movePan = (event: PointerEvent<HTMLDivElement>) => {
     if (!drag.current) return;
-    const { origin, focus: start } = drag.current;
-    if (Math.hypot(event.clientX - origin.x, event.clientY - origin.y) < 3 && !dragging) return;
-    setFollowLive(false);
-    setCinematic(null);
-    setDragging(true);
-    setFocus({ x: start.x - (event.clientX - origin.x) / scale, y: start.y - (event.clientY - origin.y) / scale });
+    const { start, origin } = drag.current;
+    nextOffset.current = { x: origin.x + event.clientX - start.x, y: origin.y + event.clientY - start.y };
+    if (frame.current !== null) return;
+    frame.current = requestAnimationFrame(() => {
+      if (nextOffset.current) setOffset(nextOffset.current);
+      frame.current = null;
+    });
   };
-  const endPan = () => { drag.current = null; setDragging(false); };
 
-  if (!graph.length) return <section className="panel graph-empty">
-    <Icon name="graph" size={28} />
-    <h2>{loading ? 'Loading graph…' : error ? 'Graph unavailable' : 'No MCPs found'}</h2>
-    {error ? <p>{error}</p> : null}
-    {!loading && !error ? <button className="button primary" onClick={native ? onConnect : onDemo}>
-      {native ? 'Connect MCPs' : 'Open demo'}
-    </button> : null}
-  </section>;
+  const selectedRoutes = selected?.routes ?? [];
+  const routeIds = new Set(selectedRoutes.map(route => route.source_id));
+  const selectedCalls = calls.filter(call => routeIds.has(call.source)).slice(0, 3);
+  const summary = selected?.kind === 'server' ? routeStatus(selectedRoutes) : null;
+  const firstRoute = selectedRoutes[0];
+  const nodeTools = [...new Map(selectedRoutes.flatMap(route =>
+    route.tools.map(tool => [JSON.stringify([route.source_id, tool.tool_name]), {
+      ...tool, source: route.source_id,
+    }] as const))).values()];
+  const toolCount = nodeTools.length;
+  const searchTools = term ? nodeTools.filter(tool => tool.tool_name.toLowerCase().includes(term)) : [];
+  const visibleTools = (searchTools.length ? searchTools : nodeTools).slice(0, 5);
 
-  return <section className="panel graph-panel" aria-label="Connection graph">
-    <div className="graph-toolbar">
-      <div className="graph-search">
-        <label className="search-field"><Icon name="search" size={16} />
-          <input ref={searchRef} type="search" aria-label="Search nodes" placeholder="Search nodes…"
-            value={query} onFocus={() => setShowResults(true)} onChange={event => { setQuery(event.target.value); setShowResults(true); }}
-            onKeyDown={event => {
-              if (event.key === 'Escape') setShowResults(false);
-              if (event.key === 'Enter' && results[0]) { event.preventDefault(); centerNode(results[0]); }
-            }} />
-        </label>
-        {showResults && searching ? <div className="graph-results" aria-label="Matching nodes">
-          {results.length ? results.map(node => <button key={node.id} onClick={() => centerNode(node)}>
-            <strong>{node.label}</strong><small>{node.kind === 'server' ? routeLabel(node.route) : node.route.server_id}</small>
-          </button>) : <p>No matching nodes</p>}
+  return <div className="topology-workspace">
+    <section className="panel topology-panel" aria-label="Connection graph">
+      <header className="topology-header">
+        <div><h1>Graph</h1><p>Clients, routes, MCP servers, and protection status</p></div>
+        {graph.length ? <div className="topology-search">
+          <label className="search-field"><Icon name="search" size={16} />
+            <input ref={searchRef} type="search" aria-label="Search nodes" placeholder="Search nodes, routes, or tools…"
+              value={query} onFocus={() => setResultsOpen(true)} onChange={event => {
+                setQuery(event.target.value); setResultsOpen(true);
+              }} onKeyDown={event => {
+                if (event.key === 'Escape') setResultsOpen(false);
+                if (event.key === 'Enter' && results[0]) { event.preventDefault(); select(results[0], true); }
+              }} /><kbd>⌘K</kbd>
+          </label>
+          {resultsOpen && term ? <div className="topology-results" aria-label="Matching nodes">
+            {results.length ? results.slice(0, 30).map(node =>
+              <button type="button" key={node.id} onClick={() => select(node, true)}><Icon name={nodeIcons[node.kind]} size={16} />{node.label}</button>)
+              : <p>No matching nodes</p>}
+          </div> : null}
         </div> : null}
-      </div>
-      {demo ? <span className="graph-demo">Demo</span> : null}
-      <select aria-label="Tool status" value={filter} onChange={event => { setFilter(event.target.value); setShowResults(true); }}>
-        {filters.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-      </select>
-      {native && !demo ? <label className="mcp-setting-toggle"><input type="checkbox" checked={followLive}
-        onChange={event => setFollowLive(event.target.checked)} />Follow live</label> : null}
-      <div className="graph-zoom" role="group" aria-label="Graph zoom">
-        <button className="icon-button" aria-label="Zoom out" disabled={zoom <= .65} onClick={() => adjustZoom(zoom / 1.25)}>−</button>
-        <button className="button subtle" aria-label="Fit graph" onClick={() => { setCinematic(null); setFocus(null); setZoom(1); setSelected(''); }}>Fit</button>
-        <button className="icon-button" aria-label="Zoom in" disabled={zoom >= 8} onClick={() => adjustZoom(zoom * 1.25)}>+</button>
-      </div>
-    </div>
-    {error ? <p className="graph-note" role="status">{error}</p> : null}
-    <div ref={viewport} className="graph-viewport" role="region" aria-label="MCP topology" tabIndex={0}
-      data-dragging={dragging} onPointerDown={startPan} onPointerMove={movePan}
-      onPointerUp={endPan} onPointerCancel={endPan} onLostPointerCapture={endPan}
-      onKeyDown={event => {
-        if (event.target !== event.currentTarget) return;
-        if (event.key === '+' || event.key === '=' || event.key === '-') {
-          event.preventDefault();
-          adjustZoom(zoom * (event.key === '-' ? .8 : 1.25));
-          return;
-        }
-        const steps: Record<string, Point> = { ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 },
-          ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 } };
-        const step = steps[event.key];
-        if (!step) return;
-        event.preventDefault();
-        setFollowLive(false);
-        setFocus({ x: center.x + step.x * 50 / scale, y: center.y + step.y * 50 / scale });
-      }}>
-      <div className="graph-camera" data-cinematic={cinematic !== null}
-        style={{ width: layout.width, height: layout.height,
-          transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})` }}>
-      <MapLines layout={layout} tones={tones} matching={matching} selected={selectedId} fit={fit} />
-      {layout.nodes.map(node => <button type="button" className="graph-node" key={node.id}
-        aria-label={node.tool ? `${node.label} · ${node.route.server_id} · ${statusLabel(node.tool.status)}` : `${node.label} · ${routeLabel(node.route)}`}
-        aria-pressed={selectedId === node.id} data-kind={node.kind} data-tone={tones.get(node.id)}
-        data-dim={Boolean(matching && !matching.has(node.id) && !tones.has(node.id))}
-        style={{ left: node.x, top: node.y, transform: `translate(-50%, -50%) scale(${1 / scale})` }}
-        onClick={() => centerNode(node)} onFocus={event => {
-          const x = offset.x + node.x * scale;
-          const y = offset.y + node.y * scale;
-          if (event.currentTarget.matches(':focus-visible') && (x < 16 || y < 16 || x > size.x - 16 || y > size.y - 16)) {
-            setFollowLive(false);
-            setFocus(node);
-          }
-        }}>
-        <span className="graph-dot" /><span className="graph-label" aria-hidden="true">{node.label}</span>
-      </button>)}
-      </div>
-      {cinematic !== null && latestNode ? <div key={cinematic} className="graph-call-focus"
-        data-tone={tones.get(latestNode.id)} aria-hidden="true">
-        <strong>{latestNode.route.server_id}</strong><code>{latestNode.label}</code>
+      </header>
+      {error ? <p className="graph-note" role="status">{error}</p> : null}
+      {graph.length ? <>
+        <div className="topology-canvas">
+          <div ref={viewport} className="topology-viewport" role="region" aria-label="MCP topology" tabIndex={0}
+            onPointerDown={startPan} onPointerMove={movePan}
+            onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }}
+            onLostPointerCapture={() => { drag.current = null; }}
+            onKeyDown={event => {
+              if (event.target !== event.currentTarget) return;
+              const directions: Record<string, Point> = {
+                ArrowLeft: { x: 36, y: 0 }, ArrowRight: { x: -36, y: 0 },
+                ArrowUp: { x: 0, y: 36 }, ArrowDown: { x: 0, y: -36 },
+              };
+              const direction = directions[event.key];
+              if (!direction) return;
+              event.preventDefault();
+              setOffset(previous => ({ x: previous.x + direction.x, y: previous.y + direction.y }));
+            }}>
+            <div className="topology-world" data-compact={compact} style={{ width: map.width, height: map.height, '--node-scale': Math.max(1, .85 / scale),
+              transform: `translate3d(${(size.x - map.width * scale) / 2 + offset.x}px, ${(size.y - map.height * scale) / 2 + offset.y}px, 0) scale(${scale})` } as CSSProperties}>
+              <GraphEdges map={map} selected={selected} matching={matching} />
+              {map.nodes.map(node => <button key={node.id} type="button" className="topology-node graph-node"
+                data-kind={node.kind} data-tone={node.tone} data-dim={Boolean(matching && !matching.has(node.id))}
+                title={node.label} aria-pressed={selected?.id === node.id} style={{ left: node.x, top: node.y }}
+                onClick={() => select(node)} onFocus={event => {
+                  if (event.currentTarget.matches(':focus-visible')) select(node, true);
+                }}>
+                <span className="topology-node-icon"><Icon name={nodeIcons[node.kind]} size={16} /></span>
+                <span className="topology-node-text"><strong>{node.label}</strong>
+                  <small>{node.kind === 'server' ? routeStatus(node.routes).label : node.kind === 'gateway' ? 'Policy gateway'
+                    : node.routes.every(route => !route.client_id) ? 'Definition source' : 'Client'}</small>
+                </span>
+              </button>)}
+            </div>
+          </div>
+          <div className="topology-zoom" role="group" aria-label="Graph zoom">
+            <button type="button" className="icon-button" aria-label="Zoom in" disabled={zoom >= 8} onClick={() => resizeGraph(zoom * 1.2)}><Icon name="plus" size={19} /></button>
+            <button type="button" className="icon-button" aria-label="Zoom out" disabled={zoom <= .7} onClick={() => resizeGraph(zoom / 1.2)}><span aria-hidden="true">−</span></button>
+            <button type="button" className="icon-button" aria-label="Fit graph" onClick={() => { setOffset({ x: 0, y: 0 }); setZoom(1); }}><Icon name="overview" size={16} /></button>
+          </div>
+        </div>
+        <div className="topology-footer">
+          <ul className="topology-legend" aria-label="Graph legend">
+            <li data-tone="approved"><span />Approved</li><li data-tone="pending"><span />Needs review</li>
+            <li data-tone="blocked"><span />Restricted</li><li className="catalog-route"><span />Catalog route</li>
+            <li className="cluster-key"><span />Tool dot</li>
+          </ul>
+          {native && !demo ? <label className="mcp-setting-toggle"><input type="checkbox" checked={follow}
+            onChange={event => { setFollow(event.target.checked); if (event.target.checked) setSelectedId(null); }} />Follow live</label> : null}
+        </div>
+      </> : <div className="empty">
+        <span className="empty-icon"><Icon name="graph" size={29} /></span>
+        <h2>{loading ? 'Reading routes…' : error ? 'Graph unavailable' : 'No MCP routes yet'}</h2>
+        {!loading && !error ? <button className="button primary" onClick={native ? onConnect : onDemo}>
+          {native ? 'Configure connections' : 'Explore guided demo'}
+        </button> : null}
+      </div>}
+    </section>
+    {selected && firstRoute ? <aside className="panel topology-inspector" aria-label="Selected node">
+      <header className="inspector-heading">
+        <span className="inspector-icon"><Icon name={nodeIcons[selected.kind]} size={24} /></span>
+        <div><h2>{selected.label}</h2>
+          <p>{selected.kind === 'server' ? `MCP server · ${toolCount} ${toolCount === 1 ? 'tool' : 'tools'}`
+            : selected.kind === 'gateway' ? 'Managed routes'
+              : selectedRoutes.every(route => !route.client_id) ? 'Definition source' : 'Coding client'}</p></div>
+        {summary ? <span className="inspector-status" data-tone={summary.tone}>{summary.label}</span> : null}
+      </header>
+      <dl className="inspector-facts">
+        <div><dt>Routes</dt><dd>{selectedRoutes.length}</dd></div>
+        {selected.kind === 'server' ? <>
+          <div><dt>{firstRoute.client_id ? 'Client' : 'Definition source'}</dt><dd>{[...new Set(selectedRoutes.map(routeLabel))].join(', ')}</dd></div>
+          <div><dt>Scope</dt><dd>{firstRoute.kind === 'gateway' ? 'Managed gateway' : 'Catalog only'}</dd></div>
+          <div><dt>Connection</dt><dd>{firstRoute.kind === 'review' ? 'Observed' : gatewayState(firstRoute.connection_state ?? '')}</dd></div>
+        </> : null}
+        {firstRoute.last_checked ? <div><dt>Last checked</dt><dd>{formatTime(firstRoute.last_checked)}</dd></div> : null}
+      </dl>
+      {selected.kind === 'server' ? <div className="inspector-section">
+        <div className="inspector-section-heading"><h3>Tools</h3>
+          <button className="text-button" onClick={() => onInspectRoute(firstRoute)}>Open in MCPs <Icon name="arrow" size={14} /></button>
+        </div>
+        {visibleTools.length ? <ul className="inspector-list">
+          {visibleTools.map(tool => <li key={JSON.stringify([tool.source, tool.tool_name])}>
+            <button className="text-button" onClick={() => onReview(tool.source, tool.tool_name)}>{tool.tool_name}</button>
+            <span>{statusLabel(tool.status)}</span>
+          </li>)}
+        </ul> : <p className="muted">No tools recorded.</p>}
       </div> : null}
-    </div>
-    <div className="graph-pagination">
-      <span>{graph.length} MCP routes · {layout.nodes.filter(node => node.kind === 'tool').length} tools</span>
-      {latest && native && !demo ? <span role="status" className="graph-latest">
-        <span className="dot" data-tone={latest.state} />
-        {latest.state === 'active' ? 'Running' : latest.state === 'completed' ? 'Completed' : latest.state === 'blocked' ? 'Blocked' : 'Failed'}
-        {' · '}{latestNode ? <button className="text-button" onClick={() => centerNode(latestNode)}>{latestNode.label}</button> : latest.tool}
-      </span> : null}
-    </div>
-    {selected ? <section className="graph-evidence" aria-label="Selected node">
-      <div><h2>{selected.label}</h2>
-        <p>{selected.kind === 'workspace' ? 'Catalog and managed routes' : selected.kind === 'gateway' ? 'Policy applies to managed calls' : [routeLabel(selected.route), selected.tool ? selected.route.server_id : null,
-          selected.tool ? statusLabel(selected.tool.status) : selected.route.kind === 'review' ? 'Catalog only' : gatewayState(selected.route.connection_state ?? ''),
-          selected.route.last_checked ? `Checked ${formatTime(selected.route.last_checked)}` : null].filter(Boolean).join(' · ')}</p></div>
-      <div>{selected.tool ? <>
-        <button className="button subtle" onClick={() => onActivity(selected.route.source_id, selected.label)}>Activity</button>
-        <button className="button subtle" onClick={() => onEvidence(selected.route.source_id, selected.label, 'history')}>Version history</button>
-        <button className="button primary" onClick={() => onEvidence(selected.route.source_id, selected.label, 'definition')}>Review</button>
-      </> : <button className="button subtle" onClick={onConnect}>Connections</button>}</div>
-    </section> : null}
-  </section>;
+      <div className="inspector-section">
+        <div className="inspector-section-heading"><h3><Icon name="activity" size={17} /> Recent calls</h3></div>
+        {selectedCalls.length ? <ul className="inspector-list">
+          {selectedCalls.map(call => <li key={call.id}>
+            <button className="text-button" onClick={() => onActivity(call)}>
+              {callLabels[call.state]}<small>{call.tool}</small>
+            </button><time dateTime={call.started_at}>{formatTime(call.started_at)}</time>
+          </li>)}
+        </ul> : <p className="muted">No calls recorded on these routes.</p>}
+      </div>
+    </aside> : null}
+  </div>;
 }

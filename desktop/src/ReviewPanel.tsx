@@ -65,6 +65,7 @@ export function ReviewPanel({ review, catalogTool, sourceLabel, onDecision, busy
   const capabilities = Object.entries(review.capability_delta ?? {}).filter(([, value]) => Array.isArray(value) && value.length > 0);
   const quarantined = review.quarantine_active ?? review.status === 'quarantined';
   const catalogOnly = review.server_id.startsWith('harness:');
+  const localGateway = review.server_id.startsWith('gateway:');
   const hosted = review.server_id === 'harness:codex:codex_apps';
   const model = review.model_decision;
   const block = review.block_policy;
@@ -95,6 +96,14 @@ export function ReviewPanel({ review, catalogTool, sourceLabel, onDecision, busy
       <button aria-pressed={view === 'structured'} onClick={() => setView('structured')}>Compare fields</button>
       <button aria-pressed={view === 'raw'} onClick={() => setView('raw')}>Full JSON</button></div></div>
     {view === 'structured' ? <DefinitionDiff oldTool={review.old_tool} newTool={review.new_tool} observed={review.baseline_kind === 'observed'} /> : <div className="definition-diff raw"><pre aria-label="Baseline JSON">{review.old_tool ? JSON.stringify(review.old_tool, null, 2) : 'No baseline'}</pre><pre aria-label="Observed JSON">{JSON.stringify(review.new_tool, null, 2)}</pre></div>}
+    <Disclosure title="Decision scope" className="review-disclosure">
+      {localGateway ? <p>These controls use the local workspace gateway. The AI apps panel in MCPs shows the separate system gateway controls.</p> : null}
+      <dl>
+        <dt>Deny</dt><dd>Decline the current definition.</dd>
+        <dt>Quarantine</dt><dd>Hold this definition until it is released for review.</dd>
+        {localGateway ? <><dt>Block across harnesses</dt><dd>Stop calls to this tool across local gateway routes for the same server. Unblocking returns the tool to review.</dd></> : null}
+      </dl>
+    </Disclosure>
     <div className="review-actions"><div><Icon name="lock" size={15} /><span>{review.shared_blocked ? 'Blocked across all gateway routes.' : review.blocked ? 'Blocked on this gateway route.' : hosted ? 'Codex controls access to this hosted tool. Disconnect or disable the app in Codex to stop its calls.' : catalogOnly ? 'Review only · Route the server through DriftGuard to enforce decisions.' : review.server_id.startsWith('gateway:') ? 'Decisions apply to this version across sessions.' : 'Decision binds to this exact definition.'}</span></div>
       {review.blocked !== undefined && !catalogOnly ? <button className="button danger-outline" disabled={busy}
         onClick={() => onDecision(review.shared_blocked ? 'unblock_tool_all' : 'block_tool_all')}>

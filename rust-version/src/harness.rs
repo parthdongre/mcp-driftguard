@@ -861,11 +861,15 @@ pub fn run(db: &Path, mut args: impl Iterator<Item = OsString>) -> Result<Value>
                     .as_ref()
                     .map(|saved| saved.target.clone())
                     .unwrap_or_else(|| client.config_path(&home_dir, isolated));
-                let connected = match manifest {
-                    Some(saved) => is_connected(client, &saved).unwrap_or(false),
-                    None => false,
-                };
-                Ok(status(client, &home_dir, &target, connected))
+                let connected = manifest.as_ref().is_some_and(|saved| {
+                    is_connected(client, saved).unwrap_or(false)
+                        && client
+                            .entry(&db, &saved.profile)
+                            .is_ok_and(|entry| entry == saved.entry)
+                });
+                let mut result = status(client, &home_dir, &target, connected);
+                result["managed"] = json!(manifest.is_some());
+                Ok(result)
             })
             .collect::<Result<Vec<_>>>()?;
         return Ok(json!(entries));

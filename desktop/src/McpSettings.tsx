@@ -5,7 +5,7 @@ import { request } from './bridge';
 import { Disclosure } from './Disclosure';
 
 export interface GraphPreferences {
-  startup: 'graph' | 'overview';
+  startup: 'graph' | 'mcps';
   follow: boolean;
   highlight: boolean;
   showChecks: boolean;
@@ -25,7 +25,7 @@ export function readGraphPreferences(): GraphPreferences {
   try {
     const stored = JSON.parse(localStorage.getItem(preferenceKey) || '{}');
     return {
-      startup: stored.startup === 'overview' ? 'overview' : 'graph',
+      startup: ['mcps', 'overview'].includes(stored.startup) ? 'mcps' : 'graph',
       follow: typeof stored.follow === 'boolean' ? stored.follow : graphDefaults.follow,
       highlight: typeof stored.highlight === 'boolean' ? stored.highlight : graphDefaults.highlight,
       showChecks: typeof stored.showChecks === 'boolean' ? stored.showChecks : graphDefaults.showChecks,
@@ -115,8 +115,8 @@ export function McpSettings({ monitoring, error, preferences, onPreferences, onS
       <legend>Graph and activity</legend>
       <label className="mcp-setting-toggle">Startup view
         <select value={preferences.startup}
-          onChange={event => changePreferences({ ...preferences, startup: event.target.value === 'overview' ? 'overview' : 'graph' })}>
-          <option value="graph">MCP graph</option><option value="overview">Overview</option>
+          onChange={event => changePreferences({ ...preferences, startup: event.target.value === 'mcps' ? 'mcps' : 'graph' })}>
+          <option value="graph">Graph</option><option value="mcps">MCPs</option>
         </select>
       </label>
       {([

@@ -16,46 +16,27 @@ desktop="$repo/desktop"
 python="${DRIFTGUARD_PACKAGER_PYTHON:-$repo/.venv/bin/python}"
 target="${DRIFTGUARD_MAC_TARGET:-aarch64-apple-darwin}"
 case "$target" in
-    aarch64-apple-darwin) pyarch=arm64 ;;
-    universal-apple-darwin) pyarch=universal2 ;;
+    aarch64-apple-darwin) pyarch=arm64; slices=(arm64) ;;
+    universal-apple-darwin) pyarch=universal2; slices=(arm64 x86_64) ;;
     *) printf 'Choose aarch64-apple-darwin or universal-apple-darwin.\n' >&2; exit 2 ;;
 esac
 
 scratch="$(mktemp -d /private/tmp/driftguard-release.XXXXXXXX)"
 trap 'rm -rf "$scratch"' EXIT
 bundle="$scratch/DriftGuard Mac Preview"
-mkdir -p "$bundle/Service" "$desktop/build/rust-engine"
+mkdir -p "$bundle/Service"
 
 PYINSTALLER_CONFIG_DIR="$scratch/pyinstaller-cache" "$python" -m PyInstaller --clean --noconfirm --onedir --name driftguard-setup \
     --target-architecture "$pyarch" --distpath "$bundle/Service" \
     --workpath "$scratch/pyinstaller" --specpath "$scratch" \
     "$repo/rust-version/macos/pilot_bundle.py"
 
-engine="$desktop/build/rust-engine/driftguard-rust"
-if [[ "$target" == universal-apple-darwin ]]; then
-    for arch in aarch64-apple-darwin x86_64-apple-darwin; do
-        cargo build --locked --release --target "$arch" --manifest-path "$repo/rust-version/Cargo.toml"
-    done
-    /usr/bin/lipo -create \
-        "$repo/rust-version/target/aarch64-apple-darwin/release/driftguard-rust" \
-        "$repo/rust-version/target/x86_64-apple-darwin/release/driftguard-rust" \
-        -output "$scratch/driftguard-rust"
-    /usr/bin/codesign --force --sign - "$scratch/driftguard-rust"
-    if ! cmp -s "$scratch/driftguard-rust" "$engine"; then
-        cp "$scratch/driftguard-rust" "$engine"
-    fi
-else
-    node "$desktop/scripts/stage-rust-engine.mjs"
-fi
 (
     cd "$desktop"
-    npm run tauri -- build --target "$target" --config src-tauri/tauri.rust.conf.json --bundles app
+    CARGO_TARGET_DIR="$desktop/src-tauri/target" node scripts/build-rust-desktop.mjs --target "$target" --bundles app --no-sign
 )
 app="$desktop/src-tauri/target/$target/release/bundle/macos/MCP DriftGuard Rust.app"
-if [[ ! -d "$app" ]]; then
-    app="$desktop/src-tauri/target/release/bundle/macos/MCP DriftGuard Rust.app"
-fi
-/usr/bin/ditto "$app" "$bundle/MCP DriftGuard Rust.app"
+/usr/bin/ditto --norsrc --noextattr "$app" "$bundle/MCP DriftGuard Rust.app"
 
 cat > "$bundle/Install DriftGuard.command" <<'COMMAND'
 #!/bin/bash
@@ -110,16 +91,20 @@ fi
 packaged_app="$bundle/MCP DriftGuard Rust.app"
 packaged_manager="$bundle/Service/driftguard-setup/driftguard-setup"
 app_executable="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$packaged_app/Contents/Info.plist")"
-if [[ "$target" == universal-apple-darwin ]]; then
-    for binary in "$packaged_app/Contents/MacOS/$app_executable" \
-        "$packaged_app/Contents/Resources/rust-engine/driftguard-rust" "$packaged_manager"; do
-        slices="$(/usr/bin/lipo -archs "$binary")"
-        if [[ " $slices " != *" arm64 "* || " $slices " != *" x86_64 "* ]]; then
-            printf 'Missing a macOS architecture in %s\n' "$binary" >&2
+for binary in "$packaged_app/Contents/MacOS/$app_executable" \
+    "$packaged_app/Contents/Resources/rust-engine/driftguard-rust" \
+    "$packaged_app/Contents/MacOS/sentinel-rune" "$packaged_manager"; do
+    archs="$(/usr/bin/lipo -archs "$binary")"
+    for slice in "${slices[@]}"; do
+        if [[ " $archs " != *" $slice "* ]]; then
+            printf 'Missing the %s architecture in %s\n' "$slice" "$binary" >&2
             exit 1
         fi
     done
-fi
+done
+test -x "$packaged_app/Contents/MacOS/sentinel-rune"
+cmp "$repo/experiments/rune-sentinel/RUNE-LICENSE" "$packaged_app/Contents/Resources/notices/RUNE-LICENSE"
+/usr/bin/codesign --force --sign - "$packaged_app/Contents/MacOS/sentinel-rune"
 /usr/bin/codesign --force --sign - "$packaged_app"
 /usr/bin/codesign --verify --deep --strict "$packaged_app"
 "$packaged_manager" --help >/dev/null

@@ -46,6 +46,7 @@ class PairDatasetRecord(BaseModel):
         "real_history",
         "real_benign_history",
         "controlled_benign",
+        "controlled_capability_expansion",
         "synthetic_attack",
         "real_incident",
     ]

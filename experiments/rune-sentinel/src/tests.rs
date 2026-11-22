@@ -67,11 +67,37 @@ fn keyboard_discloses_definitions_without_changing_evidence() {
     });
     rt.frame(0.0);
     assert!(rt.state.expanded);
+    let tree = rt.accessibility_json().to_string();
+    assert!(tree.contains("Hide retained tool definitions"));
+    assert!(!tree.contains("Compare retained tool definitions"));
+    assert!(rt.elements().iter().any(|element| {
+        element.key.as_deref() == Some("definitions-toggle") && element.focused
+    }));
     assert!(visible_text(&rt).contains("Fetch a note by ID."));
     assert_eq!(
-        rt.state.evidence.receipt.as_ref().unwrap().decision,
+        rt.state
+            .evidence()
+            .unwrap()
+            .receipt
+            .as_ref()
+            .unwrap()
+            .decision,
         "allowed"
     );
+    rt.key(KeyEvent {
+        key: Key::Text(" ".into()),
+        mods: Mods::default(),
+    });
+    rt.frame(0.0);
+    assert!(!rt.state.expanded);
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("Compare retained tool definitions")
+    );
+    assert!(rt.elements().iter().any(|element| {
+        element.key.as_deref() == Some("definitions-toggle") && element.focused
+    }));
 }
 #[test]
 fn narrow_diff_stacks_and_large_preview_is_bounded() {
@@ -82,4 +108,47 @@ fn narrow_diff_stacks_and_large_preview_is_bounded() {
     let observed = rt.presented("observed-definition").unwrap().0;
     assert!(observed[1] > approved[1], "definitions should stack");
     assert!(visible_text(&rt).contains("Preview truncated"));
+}
+
+#[test]
+fn workspace_call_selection_updates_the_evidence_using_the_keyboard() {
+    let mut first = State::scene("allowed").evidence().unwrap().clone();
+    first.evidence_links.push(EvidenceLink {
+        relation: "call_decision".into(),
+        event_id: 41,
+    });
+    let second = State::scene("denied").evidence().unwrap().clone();
+    let entry = |id, evidence| CallEntry {
+        call: CallSummary {
+            id,
+            source: "gateway:codex:notes".into(),
+            tool: "read_note".into(),
+            state: "completed".into(),
+        },
+        evidence,
+    };
+    let state = State {
+        source: Source::Workspace(Ok(vec![entry(2, first), entry(1, second)])),
+        selected: 0,
+        expanded: true,
+    };
+    let mut rt = Runtime::new(state, view, (1100.0, 900.0), Env::new(true, 1.0));
+    rt.set_full_keyboard_access(true);
+    rt.frame(0.0);
+    assert!(visible_text(&rt).contains("Call decision · Event 41"));
+    for key in [Key::Tab, Key::Tab, Key::Text(" ".into())] {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+        rt.frame(0.0);
+    }
+    assert_eq!(rt.state.selected, 1);
+    assert!(!rt.state.expanded);
+    assert!(visible_text(&rt).contains("Withheld before dispatch"));
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("Selected · Call 1")
+    );
 }

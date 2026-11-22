@@ -1,6 +1,7 @@
 .sentinel { margin-top: 20px; overflow: hidden; }
 .sentinel-header,.sentinel-toolbar,.sentinel-evidence { padding: 16px 20px; }
 .sentinel-header,.sentinel-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.sentinel-header-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .sentinel-header p { margin-top: 5px; }
 .sentinel-toolbar { justify-content: flex-start; border-block: 1px solid var(--border); }
 .sentinel-toolbar select { max-width: 240px; }

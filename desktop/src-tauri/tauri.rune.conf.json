@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "externalBin": ["../build/rune-sentinel/sentinel-rune"],
+    "resources": {
+      "../../experiments/rune-sentinel/RUNE-LICENSE": "notices/RUNE-LICENSE"
+    }
+  }
+}

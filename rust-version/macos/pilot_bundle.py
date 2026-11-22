@@ -382,7 +382,7 @@ def connected(status):
     return status.startswith(("\u2713", "\u2714")) and "Connected" in status and "fail" not in status.lower()
 
 
-def check_claude(binary, url, managed_policy):
+def check_claude(binary, url, managed_policy, *, require_exclusive_catalog=False):
     """Before the policy: Claude Code can reach the gateway through the Keychain helper.
     After it: Claude Code connects to the gateway and to nothing else, even when the user's
     own configuration lists another server."""
@@ -399,6 +399,8 @@ def check_claude(binary, url, managed_policy):
     if not connected(routes.get("driftguard", "")):
         raise ValueError(f"Claude Code could not use the DriftGuard gateway: {routes.get('driftguard', 'not listed')}.")
     outside = sorted(name for name, status in routes.items() if name != "driftguard" and connected(status))
+    if require_exclusive_catalog and set(routes) != {"driftguard"}:
+        raise ValueError("Claude Code listed an MCP route outside the managed gateway.")
     if managed_policy and outside:
         raise ValueError(f"Claude Code still connects to MCP servers outside DriftGuard: {', '.join(outside)}.")
 
@@ -495,6 +497,44 @@ def check_setup():
         print(f"{label} completed the pilot call.", flush=True)
 
 
+def verify_installed_clients():
+    """Check effective client policy using disposable profiles and the installed gateway."""
+    env = dict(os.environ)
+    env.pop("DRIFTGUARD_HARNESS_HOME", None)
+    with tempfile.TemporaryDirectory(prefix="driftguard-installed-check-") as scratch:
+        result = run(ENGINE, "--db", Path(scratch) / "status.sqlite3",
+                     input='{"action":"enforcement_status"}', text=True,
+                     capture_output=True, timeout=15, env=env)
+    status = json.loads(result.stdout)["data"]
+    clients = {
+        "codex": [(label, binary) for label, binary in codex_binaries()],
+        "claude_code": [("Claude Code", claude_binaries())],
+    }
+    checks = []
+    for key, binaries in clients.items():
+        client_policy = status[key]
+        if not client_policy["installed"]:
+            checks.append({"client": key, "result": "policy_absent"})
+            continue
+        if not binaries:
+            binaries = [(key, None)]
+        for label, binary in binaries:
+            if binary is None:
+                checks.append({"client": label, "result": "client_absent"})
+                continue
+            try:
+                if key == "codex":
+                    check_codex(binary, client_policy["url"], True)
+                else:
+                    check_claude(binary, client_policy["url"], True, require_exclusive_catalog=True)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                checks.append({"client": label, "result": "failed", "detail": str(error)})
+            else:
+                checks.append({"client": label, "result": "passed"})
+    print(json.dumps({"checks": checks}, indent=2))
+    return 0 if all(check["result"] == "passed" for check in checks) else 1
+
+
 def main():
     action = sys.argv[1] if len(sys.argv) > 1 else ""
     if action == "_bootstrap":
@@ -521,6 +561,10 @@ def main():
         parser.add_argument("--engine", type=Path, required=True)
         parser.add_argument("--port", type=int, default=8443)
         user_install(parser.parse_args(sys.argv[2:]))
+    elif action == "verify-installed":
+        if os.geteuid() == 0 or len(sys.argv) != 2:
+            raise ValueError("Run installed client verification from your normal macOS account.")
+        sys.exit(verify_installed_clients())
     elif action == "check":
         if os.geteuid() == 0 or len(sys.argv) != 2:
             raise ValueError("Run the check from your normal macOS account.")

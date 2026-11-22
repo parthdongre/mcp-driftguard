@@ -5,8 +5,19 @@ type ToolSource = Pick<ToolRecord, 'server_id' | 'connection'>;
 export const catalogSource = ({ server_id, connection }: ToolSource): string =>
   connection ? JSON.stringify([server_id, connection.id]) : server_id;
 
-export const catalogLabel = (tool: ToolSource, sources: Map<string, string>): string =>
-  tool.connection?.label || sources.get(tool.server_id) || tool.server_id;
+export function catalogLabel(tool: ToolSource, sources: Map<string, string>): string {
+  const supplied = tool.connection?.label || sources.get(tool.server_id);
+  const route = /^gateway:([^:]+):(.+)$/.exec(tool.server_id);
+  if (route) {
+    const [, client, server] = route;
+    const clientLabel = ({ codex: 'Codex', claude: 'Claude Code', cursor: 'Cursor',
+      direct: 'Direct MCP client' } as Record<string, string>)[client] ?? client;
+    const label = supplied && supplied !== tool.server_id ? supplied : `${server} · ${clientLabel}`;
+    return `${label} · Local gateway`;
+  }
+  const label = supplied || tool.server_id;
+  return tool.server_id.startsWith('harness:') ? `${label} · Catalog only` : label;
+}
 
 export function groupCatalog<T extends ToolSource>(tools: T[], sources: Map<string, string>) {
   const groups = new Map<string, { id: string; label: string; tools: T[] }>();

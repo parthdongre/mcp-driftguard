@@ -20,6 +20,7 @@ export interface CallEvidence {
   receipt?: CallReceipt | null;
   approved_definition?: ToolDefinition | null;
   current_policy: string;
+  evidence_links?: Array<{ relation: string; event_id: number }>;
 }
 const deliveryLabels: Record<string, string> = {
   withheld: 'Withheld before dispatch', response_received: 'Response received', unknown: 'Delivery unknown',
@@ -28,6 +29,13 @@ const eligibilityLabels: Record<string, string> = {
   gateway_inactive: 'Approved version · gateway not running',
   version_eligible: 'Eligible version', tool_blocked: 'Blocked', server_stopped: 'Server stopped',
   version_quarantined: 'Quarantined version', version_not_approved: 'Version requires approval',
+};
+const evidenceLinkLabels: Record<string, string> = {
+  human_baseline: 'Human baseline',
+  change_classification: 'Change classification',
+  version_approval: 'Version approval',
+  call_decision: 'Call decision',
+  call_outcome: 'Call outcome',
 };
 export const definitionPreview = (definition: ToolDefinition) => {
   const text = JSON.stringify(definition, null, 2);
@@ -49,6 +57,12 @@ export function SentinelCallEvidence({ evidence }: { evidence: CallEvidence }) {
         <dt>Version evaluated</dt><dd><code>{receipt.observed?.sha256 ?? 'Unavailable'}</code></dd>
       </dl>
     </> : <p>Detailed decision evidence unavailable for this call.</p>}
+    {evidence.evidence_links?.length ? <>
+      <h4>Audit references</h4>
+      <ul>{evidence.evidence_links.map(({ relation, event_id }) =>
+        <li key={relation}>{evidenceLinkLabels[relation] ?? 'Recorded event'} · Event {event_id}</li>
+      )}</ul>
+    </> : null}
     {evidence.definition || evidence.approved_definition ? <details>
       <summary>Compare tool definitions</summary>
       <div className="sentinel-definition-comparison">

@@ -44,6 +44,8 @@ const ACTIONS: &[&str] = &[
     "restore_codex_mcps",
     "set_monitoring_settings",
     "sentinel_calls",
+    "native_sentinel_status",
+    "open_native_sentinel",
     "sentinel_evidence",
     "sentinel_stop",
     "sentinel_resume",
@@ -137,6 +139,8 @@ fn validate_request(request: &Value) -> Result<Vec<u8>, String> {
         | "route_codex_mcps"
         | "restore_codex_mcps"
         | "sentinel_clear"
+        | "native_sentinel_status"
+        | "open_native_sentinel"
         | "sync_harness_catalogs"
         | "harness_helpers"
         | "activity"
@@ -387,7 +391,7 @@ async fn run_bridge(runtime: BridgeRuntime, bytes: Vec<u8>) -> Result<Value, Str
                 "check_gateway_server" | "launch_gateway_only_codex" | "register_codex_hosted",
             ) => Some(DISCOVERY_TIMEOUT),
             Some("codex_mcp_sign_in") => Some(Duration::from_secs(300)),
-            Some("live_connect") => Some(Duration::from_secs(180)),
+            Some("live_connect") if runtime.rust.is_none() => Some(Duration::from_secs(180)),
             Some("live_verify") => Some(Duration::from_secs(45)),
             _ => None,
         });
@@ -403,16 +407,77 @@ async fn run_bridge(runtime: BridgeRuntime, bytes: Vec<u8>) -> Result<Value, Str
     run_bridge_before(runtime, bytes, Instant::now() + REQUEST_TIMEOUT).await
 }
 
+struct NativeSentinel {
+    executable: Option<PathBuf>,
+    running: Arc<Mutex<()>>,
+}
+
+impl NativeSentinel {
+    fn bundled() -> Self {
+        let executable = if cfg!(target_os = "macos") {
+            std::env::current_exe().ok().and_then(|path| {
+                let directory = path.parent()?;
+                let contents = directory.parent()?;
+                if directory.file_name()? != "MacOS" || contents.file_name()? != "Contents" {
+                    return None;
+                }
+                let binary = directory.join("sentinel-rune");
+                binary.is_file().then_some(binary)
+            })
+        } else {
+            None
+        };
+        Self {
+            executable,
+            running: Arc::new(Mutex::new(())),
+        }
+    }
+
+    fn open(&self, runtime: &BridgeRuntime) -> Result<Value, String> {
+        let (Some(executable), Some(engine)) = (&self.executable, &runtime.rust) else {
+            return Err("The native Sentinel preview is unavailable in this package.".into());
+        };
+        let running = self
+            .running
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| "The native Sentinel preview is already open.")?;
+        let mut child = Command::new(executable)
+            .env("DRIFTGUARD_RUNE_ENGINE", engine)
+            .env("DRIFTGUARD_RUNE_DB", &runtime.db)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| "Could not open the bundled native Sentinel preview.")?;
+        tauri::async_runtime::spawn(async move {
+            let _running = running;
+            let _ = child.wait().await;
+        });
+        Ok(serde_json::json!({"ok": true, "data": {"opened": true}}))
+    }
+}
+
 #[tauri::command]
 async fn driftguard_request(
     window: tauri::WebviewWindow,
     runtime: tauri::State<'_, BridgeRuntime>,
+    sentinel: tauri::State<'_, NativeSentinel>,
     request: Value,
 ) -> Result<Value, String> {
     if window.label() != "main" {
         return Err("This window cannot access the review engine".into());
     }
     let bytes = validate_request(&request)?;
+    match request["action"].as_str() {
+        Some("native_sentinel_status") => {
+            return Ok(serde_json::json!({
+                "ok": true, "data": {"available": sentinel.executable.is_some() && runtime.rust.is_some()},
+            }))
+        }
+        Some("open_native_sentinel") => return sentinel.open(&runtime),
+        _ => {}
+    }
     let owned = runtime.inner().clone();
     if request["action"] == "runtime_info" && owned.rust.is_none() {
         let executable = owned
@@ -526,6 +591,7 @@ pub fn run() {
                 lock: Arc::new(Mutex::new(())),
                 discovery_lock: Arc::new(Mutex::new(())),
             });
+            app.manage(NativeSentinel::bundled());
             build_tray(app)?;
             Ok(())
         })
@@ -549,6 +615,18 @@ mod tests {
     use tokio::process::Command;
     use tokio::sync::Mutex;
     use tokio::time::Instant;
+
+    #[test]
+    fn native_sentinel_actions_accept_no_workspace_or_executable_override() {
+        for action in ["native_sentinel_status", "open_native_sentinel"] {
+            assert!(validate_request(&json!({"action": action})).is_ok());
+            for field in ["argv", "engine", "db"] {
+                let mut request = json!({"action": action});
+                request[field] = json!("override");
+                assert!(validate_request(&request).is_err());
+            }
+        }
+    }
 
     fn on_runtime<F: Future>(future: F) -> F::Output {
         let runtime = tokio::runtime::Builder::new_current_thread()

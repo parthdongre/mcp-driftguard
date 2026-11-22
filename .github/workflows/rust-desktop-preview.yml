@@ -1,4 +1,4 @@
-name: Rust desktop preview (macOS and Windows)
+name: Rust desktop preview (macOS, Windows and Linux)
 
 on:
   push:
@@ -19,6 +19,8 @@ jobs:
             bundle: app
           - os: windows-latest
             bundle: nsis
+          - os: ubuntu-22.04
+            bundle: deb
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -36,6 +38,7 @@ jobs:
         with:
           workspaces: |
             rust-version -> target
+            experiments/rune-sentinel -> target
             desktop/src-tauri -> target
 
       - uses: actions/setup-node@v4
@@ -43,6 +46,12 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: desktop/package-lock.json
+
+      - name: Install Linux desktop build and smoke dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth openbox xdotool
 
       - name: Install locked UI dependencies
         working-directory: desktop
@@ -65,9 +74,36 @@ jobs:
         working-directory: desktop
         run: npm run build
 
+      - name: Install the macOS Rune toolchain
+        if: runner.os == 'macOS'
+        run: |
+          toolchain=$(awk -F '"' '/^channel = / {print $2}' experiments/rune-sentinel/rust-toolchain.toml)
+          rustup toolchain install "$toolchain" --profile minimal
+
       - name: Build Rust desktop package
         working-directory: desktop
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
         run: npm run desktop:package:rust -- --bundles ${{ matrix.bundle }}
+
+      - name: Verify the bundled macOS companion
+        if: runner.os == 'macOS'
+        run: |
+          app="desktop/src-tauri/target/release/bundle/macos/MCP DriftGuard Rust.app"
+          test -x "$app/Contents/MacOS/sentinel-rune"
+          cmp experiments/rune-sentinel/RUNE-LICENSE "$app/Contents/Resources/notices/RUNE-LICENSE"
+          /usr/bin/codesign --verify --deep --strict "$app"
+
+      - name: Start and verify the Linux native bundle
+        if: runner.os == 'Linux'
+        run: |
+          package=$(find desktop/src-tauri/target/release/bundle/deb -name '*.deb' -print -quit)
+          test -n "$package"
+          sudo apt-get install -y "$PWD/$package"
+          xvfb-run -a env WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1 python3 desktop/scripts/smoke-window.py /usr/bin/driftguard-desktop --rust
+
+      - name: Record preview artifact hashes
+        run: python3 desktop/scripts/preview-manifest.py desktop/src-tauri/target/release/bundle
 
       - name: Retain unsigned Rust preview
         uses: actions/upload-artifact@v4

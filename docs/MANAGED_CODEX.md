@@ -105,6 +105,28 @@ awaits reapproval. The test uses loopback model responses and a test API key.
 Verification of active system policy requires the installed-client acceptance
 checks below.
 
+## Installed policy and managed tool review
+
+With both policies active, run the updated setup binary's `verify-installed`
+command as the signed-in client user. It checks fresh client profiles against
+the installed gateway and returns a nonzero status if a policy is absent or a
+client check fails. The command tests a harmless bundled sample. The manual
+installed-service outage and restoration checks remain part of acceptance.
+
+Use the administrator's managed tool commands when reviewing service-owned
+tools. The review response contains both the tool definition and the exact
+`sha256` and `revision` that an operator can pass back on approval.
+
+```sh
+sudo /Library/DriftGuard/manager/driftguard-setup tools
+sudo /Library/DriftGuard/manager/driftguard-setup review SERVER TOOL
+sudo /Library/DriftGuard/manager/driftguard-setup approve SERVER TOOL --expected-sha256 HASH --expected-revision REVISION
+sudo /Library/DriftGuard/manager/driftguard-setup block SERVER TOOL
+```
+
+A reviewed version that changed before approval returns an error. Unblocking
+returns the tool to review under the service's existing policy.
+
 ## DriftGuard service
 
 The service should run outside Codex under a dedicated service identity.

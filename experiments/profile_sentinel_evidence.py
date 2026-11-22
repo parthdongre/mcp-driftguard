@@ -50,6 +50,7 @@ def main():
     engine = str(args.engine.resolve())
     random.seed(args.seed)
     durations = []
+    per_session = []
     children = []
     sequences = {}
     replies = {}
@@ -120,11 +121,15 @@ def main():
                 with ThreadPoolExecutor(max_workers=args.sessions) as pool:
                     tasks = [pool.submit(sample, child, args.calls // args.sessions + (index < args.calls % args.sessions))
                              for index, child in enumerate(children)]
-                    for task in tasks:
-                        durations.extend(task.result())
+                    per_session = [task.result() for task in tasks]
+                durations = [duration for session in per_session for duration in session]
             else:
+                per_session = [[] for _ in children]
                 for index in range(args.calls):
-                    durations.extend(sample(children[index % args.sessions], 1))
+                    session = index % args.sessions
+                    values = sample(children[session], 1)
+                    per_session[session].extend(values)
+                    durations.extend(values)
             elapsed = time.perf_counter() - started
             calls = bridge({'action': 'sentinel_calls'})
             selected = random.choice(calls)['id']
@@ -141,6 +146,12 @@ def main():
             def percentiles(values):
                 return {'p50_ms': statistics.median(values), 'p95_ms': sorted(values)[int((len(values) - 1) * .95)], 'samples': len(values)}
             result = {'engine': engine, 'engine_sha256': hashlib.sha256(Path(engine).read_bytes()).hexdigest(), 'python': platform.python_version(), 'provider_invocations': invocations, 'unexpected_call_failures': 0, 'platform': platform.platform(), 'seed': args.seed, 'sessions': args.sessions, 'schedule': args.schedule, 'elapsed_seconds': elapsed, 'calls_per_second': args.calls / elapsed, 'gateway_round_trip': percentiles(durations), 'detail_with_process_startup': percentiles(details), 'database_bytes': sum(path.stat().st_size for path in Path(root).glob('review.sqlite3*')), 'receipt_available': evidence.get('receipt') is not None, 'audit': audit}
+            result['session_round_trip'] = [
+                {'session': index + 1, **percentiles(samples)}
+                for index, samples in enumerate(per_session) if samples
+            ]
+            session_tails = [row['p95_ms'] for row in result['session_round_trip']]
+            result['session_p95_spread_ms'] = max(session_tails) - min(session_tails)
             if args.keep_db:
                 import shutil
                 args.keep_db.parent.mkdir(parents=True, exist_ok=True)

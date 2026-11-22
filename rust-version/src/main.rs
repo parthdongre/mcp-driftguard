@@ -47,6 +47,15 @@ fn run() -> Result<Value, Box<dyn std::error::Error>> {
     }
     let path = PathBuf::from(args.next().ok_or("Expected a database path")?);
     if let Some(action) = args.next() {
+        if action == "sentinel-preview" {
+            if args.next().is_some() {
+                return Err(review::ReviewError(
+                    "Use sentinel-preview with an existing review database.",
+                )
+                .into());
+            }
+            return review::ReviewStore::sentinel_preview(&path);
+        }
         if matches!(
             action.to_str(),
             Some("oauth-info" | "oauth-login" | "oauth-logout")

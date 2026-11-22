@@ -55,8 +55,10 @@ export function HarnessStatus({ routes, onSetup }: { routes: GraphRoute[] | null
           </p>
           <p className="small muted">
             Approving or blocking a tool in this app does not change what {enforced.join(' and ')} can use.
-            To change it, run <code>sudo {GATEWAY_COMMANDS} approve SERVER TOOL</code> or
-            {' '}<code>sudo {GATEWAY_COMMANDS} block SERVER TOOL</code> in Terminal.
+            In Terminal, list service tools with <code>sudo {GATEWAY_COMMANDS} tools</code> and review one
+            with <code>sudo {GATEWAY_COMMANDS} review SERVER TOOL</code>. Then use
+            {' '}<code>sudo {GATEWAY_COMMANDS} approve SERVER TOOL --expected-sha256 HASH --expected-revision REVISION</code>
+            {' '}or <code>sudo {GATEWAY_COMMANDS} block SERVER TOOL</code>.
           </p>
         </div>
       ) : null}

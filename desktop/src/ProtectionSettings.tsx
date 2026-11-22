@@ -105,7 +105,7 @@ function Rules() {
   </fieldset>;
 }
 
-function AuditCheck() {
+export function AuditCheck() {
   const [result, setResult] = useState<AuditStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -126,6 +126,6 @@ function AuditCheck() {
 
 export function ProtectionSettings() {
   return <section className="panel compact-panel"><Disclosure title="Call protection" level={2}>
-    <div className="mcp-settings protection-settings"><AskSettings /><Rules /><OutputSettings /><AuditCheck /></div>
+    <div className="mcp-settings protection-settings"><AskSettings /><Rules /><OutputSettings /></div>
   </Disclosure></section>;
 }

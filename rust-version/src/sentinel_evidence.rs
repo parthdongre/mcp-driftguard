@@ -252,6 +252,7 @@ pub(crate) fn read(db: &Connection, call_id: i64) -> Result<(Value, Value)> {
         return Ok((Value::Null, Value::Null));
     }
     receipt.decision_event_id = Some(decision_id);
+    receipt.finish_event_id = None;
     receipt.outcome = state;
     // Validate supporting events again, rather than presenting conflicting indexes.
     if let Some(ref baseline) = receipt.baseline {
@@ -328,4 +329,22 @@ pub(crate) fn definition(db: &Connection, source: &str, tool: &str, digest: &str
         Some(value) if crate::review::ReviewStore::definition_sha(&value)? == digest => value,
         _ => json!(null),
     })
+}
+
+/// Anchors for the selected call. Only project references that survived
+/// receipt validation, and leave nearby timeline events as separate context.
+pub(crate) fn links(receipt: &Value) -> Vec<Value> {
+    [
+        ("human_baseline", &receipt["baseline"]["approval_event_id"]),
+        ("change_classification", &receipt["change"]["event_id"]),
+        ("version_approval", &receipt["approval"]["event_id"]),
+        ("call_decision", &receipt["decision_event_id"]),
+        ("call_outcome", &receipt["finish_event_id"]),
+    ]
+    .into_iter()
+    .filter_map(|(relation, id)| {
+        id.as_i64()
+            .map(|event_id| json!({ "relation": relation, "event_id": event_id }))
+    })
+    .collect()
 }
