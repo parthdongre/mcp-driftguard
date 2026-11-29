@@ -51,12 +51,13 @@ function McpActivityLog({ sources, includeChecks }: {
   includeChecks: boolean;
 }) {
   const [latest, setLatest] = useState<McpActivityEvent[] | null>(null);
-  const [older, setOlder] = useState<McpActivityEvent[]>([]);
-  const [allLoaded, setAllLoaded] = useState(false);
+  const [history, setHistory] = useState<{ events: McpActivityEvent[]; allLoaded: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [readError, setReadError] = useState('');
   const [pageError, setPageError] = useState('');
+  const browsingHistory = history !== null;
   useEffect(() => {
+    if (browsingHistory) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
@@ -70,28 +71,29 @@ function McpActivityLog({ sources, includeChecks }: {
     };
     void poll();
     return () => { active = false; clearTimeout(timer); };
-  }, [includeChecks]);
+  }, [browsingHistory, includeChecks]);
 
-  const lastId = older.at(-1)?.id ?? latest?.at(-1)?.id;
-  const canLoadOlder = !allLoaded && (older.length > 0 || latest?.length === PAGE_SIZE);
+  const visible = history?.events ?? latest ?? [];
+  const lastId = visible.at(-1)?.id;
+  const canLoadOlder = history ? !history.allLoaded : latest?.length === PAGE_SIZE;
   const loadOlder = async () => {
-    if (busy || !lastId) return;
+    if (busy || lastId === undefined) return;
+    // Keep the page used for the cursor visible for the entire paging session.
+    setHistory(previous => previous ?? { events: visible, allLoaded: false });
     setBusy(true);
+    setReadError('');
     setPageError('');
     try {
       const records = await request<McpActivityEvent[]>({ action: 'mcp_activity', before_id: lastId, include_checks: includeChecks });
-      setOlder(previous => [...(previous.length ? previous : latest ?? []), ...records]);
-      setAllLoaded(records.length < PAGE_SIZE);
+      setHistory(previous => previous && {
+        events: [...previous.events, ...records], allLoaded: records.length < PAGE_SIZE,
+      });
     } catch {
       setPageError('Could not load older MCP activity.');
     } finally {
       setBusy(false);
     }
   };
-
-  const events = new Map<number, McpActivityEvent>();
-  for (const event of [...(latest ?? []), ...older]) events.set(event.id, event);
-  const visible = [...events.values()].sort((left, right) => right.id - left.id);
 
   return <>
     {readError || pageError ? <p className="mcp-activity-note" role="status">{pageError || readError}</p> : null}
@@ -111,8 +113,15 @@ function McpActivityLog({ sources, includeChecks }: {
         })}
       </ol>
     </div> : <p className="mcp-activity-note muted">{latest ? 'No matching MCP activity has been recorded.' : readError ? 'MCP activity is unavailable.' : 'Reading MCP activity…'}</p>}
-    {canLoadOlder ? <div className="mcp-activity-note">
-      <button className="button subtle" disabled={busy} onClick={() => void loadOlder()}>Load older activity</button>
+    {canLoadOlder || browsingHistory ? <div className="mcp-activity-note mcp-activity-actions">
+      {canLoadOlder ? <button className="button subtle" disabled={busy}
+        onClick={() => void loadOlder()}>Load older activity</button> : null}
+      {browsingHistory ? <>
+        <button className="button subtle" disabled={busy} onClick={() => {
+          setPageError(''); setReadError(''); setLatest(null); setHistory(null);
+        }}>Resume live activity</button>
+        <span className="small muted" role="status">Live updates paused</span>
+      </> : null}
     </div> : null}
   </>;
 }

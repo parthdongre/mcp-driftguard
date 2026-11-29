@@ -80,14 +80,14 @@ class _GitHistoryBase:
         result = self._git("rev-list", "--reverse", "HEAD", "--", *self.paths)
         return result.stdout.decode("ascii").split()
 
-    def _followed_history(self, path: str) -> list[tuple[str, str]]:
-        """Return oldest-first `(commit_sha, blob_path)` entries while following renames."""
+    def _followed_history(self, path: str) -> list[tuple[str, str, str]]:
+        """Return oldest-first `(commit_sha, blob_path, committed_at)` entries."""
 
         marker = "__DRIFTGUARD_COMMIT__"
         result = self._git(
             "log",
             "--follow",
-            f"--format={marker}%H",
+            f"--format={marker}%H%x00%cI",
             "--name-status",
             "-z",
             "--diff-filter=AMR",
@@ -101,13 +101,14 @@ class _GitHistoryBase:
 
         current_path = path
         commit_prefix = marker.encode("ascii")
-        newest_first: list[tuple[str, str]] = []
+        newest_first: list[tuple[str, str, str]] = []
         # With -z, Git emits raw paths. Read path fields verbatim, including whitespace.
         fields = iter(result.stdout.split(b"\0"))
         for field in fields:
             if field.startswith(commit_prefix):
                 sha = field.removeprefix(commit_prefix).decode("ascii")
-                newest_first.append((sha, current_path))
+                committed_at = next(fields).decode("ascii")
+                newest_first.append((sha, current_path, committed_at))
             elif field:
                 old_path = os.fsdecode(next(fields))
                 if field.lstrip(b"\n").startswith(b"R"):
@@ -116,13 +117,6 @@ class _GitHistoryBase:
                         current_path = old_path
         newest_first.reverse()
         return newest_first
-
-    def _commit_timestamp(self, commit_sha: str) -> str | None:
-        result = self._git("show", "-s", "--format=%cI", commit_sha, check=False)
-        if result.returncode != 0:
-            return None
-        value = result.stdout.decode("ascii").strip()
-        return value or None
 
     def _file_at_commit(self, commit_sha: str, path: str) -> str | None:
         # Blob bytes are decoded explicitly: a non-UTF-8 historical file is skipped
@@ -137,11 +131,9 @@ class _GitHistoryBase:
 
     def _collect(self, extractor: SourceToolExtractor) -> list[HistoricalToolVersion]:
         versions: list[HistoricalToolVersion] = []
-        timestamp_by_commit: dict[str, str | None] = {}
-
         for lineage_path in self.paths:
             last_hash_by_tool: dict[str, str] = {}
-            for commit_sha, blob_path in self._followed_history(lineage_path):
+            for commit_sha, blob_path, committed_at in self._followed_history(lineage_path):
                 text = self._file_at_commit(commit_sha, blob_path)
                 if text is None:
                     continue
@@ -149,10 +141,6 @@ class _GitHistoryBase:
                     tools = extractor.extract(text)
                 except (SyntaxError, ValueError, RecursionError):
                     continue
-                committed_at = timestamp_by_commit.setdefault(
-                    commit_sha,
-                    self._commit_timestamp(commit_sha),
-                )
                 for tool in tools:
                     canonical = canonicalize_tool(tool)
                     tool_name = str(canonical["name"])

@@ -103,6 +103,29 @@ def test_git_history_miner_follows_file_renames_without_breaking_lineage(tmp_pat
     assert pairs[0][1].tool["description"] == "Search files and symbols."
 
 
+def test_git_history_miner_reads_commit_timestamps_with_history(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    initialize_repo(repo)
+    committed_at = "2026-01-02T03:04:05+05:30"
+    monkeypatch.setenv("GIT_COMMITTER_DATE", committed_at)
+    for name in ("one.json", "two.json"):
+        (repo / name).write_text(json.dumps(manifest("Search files.")), encoding="utf-8")
+    commit(repo, "add two tool manifests")
+    miner = GitManifestHistoryMiner(
+        repo, repository_id="owner/repo", manifest_paths=["one.json", "two.json"]
+    )
+    git = miner._git
+    calls = []
+
+    def record_git(*args, **kwargs):
+        calls.append(args)
+        return git(*args, **kwargs)
+
+    monkeypatch.setattr(miner, "_git", record_git)
+    assert [version.committed_at for version in miner.mine()] == [committed_at, committed_at]
+    assert [args[0] for args in calls] == ["log", "show", "log", "show"]
+
+
 def test_git_history_miner_follows_renames_with_unicode_paths(tmp_path):
     repo = tmp_path / "repo"
     initialize_repo(repo)

@@ -71,12 +71,21 @@ async function checkRustConnection(engine) {
   tab.on('pageerror', error => errors.push(error.message));
   tab.on('request', request => { if (!request.url().startsWith(base) && !request.url().startsWith('data:')) external.push(request.url()); });
   const toolActivity = [];
+  let activityHead = 0;
   let gateway;
   try {
     assert.ok((await bridge({ action: 'set_approval_mode', mode: 'manual' })).ok);
     await tab.exposeFunction('__qa_rust_bridge', (command, args) => {
       assert.equal(command, 'driftguard_request');
       if (args.request.action === 'tool_activity') toolActivity.push(args.request);
+      if (args.request.action === 'mcp_activity' && activityHead) {
+        const first = args.request.before_id === undefined ? activityHead : args.request.before_id - 1;
+        return { ok: true, data: Array.from({ length: Math.min(first, 100) }, (_, index) => {
+          const id = first - index;
+          return { id, event: 'call_completed', server_id: 'gateway:fixture',
+            tool_name: `activity-fixture-${id}`, timestamp: '2026-01-02T03:04:05Z', detail: {} };
+        }) };
+      }
       return bridge(args.request);
     });
     await tab.addInitScript(() => { window.__TAURI_INTERNALS__ = { invoke: (command, args) => window.__qa_rust_bridge(command, args) }; });
@@ -288,6 +297,22 @@ async function checkRustConnection(engine) {
     assert.equal(await tab.getByRole('combobox', { name: 'Startup view', exact: true }).inputValue(), 'overview');
     assert.equal(await tab.getByRole('spinbutton', { name: 'Recently used gateway check interval (seconds)' }).inputValue(), '5');
     check('Graph startup and engine check preferences persist across app reloads', true);
+    await tab.clock.install();
+    activityHead = 200;
+    await tab.getByRole('button', { name: 'MCP graph', exact: true }).click();
+    const activity = tab.getByRole('region', { name: 'MCP activity log' });
+    await activity.getByText('gateway:fixture · activity-fixture-200', { exact: true }).waitFor();
+    await activity.getByRole('button', { name: 'Load older activity', exact: true }).click();
+    await activity.getByText('gateway:fixture · activity-fixture-1', { exact: true }).waitFor();
+    activityHead = 350;
+    const resume = activity.getByRole('button', { name: 'Resume live activity', exact: true });
+    check('Older activity opens a stable snapshot with a way back to live updates', await resume.isVisible());
+    await tab.clock.runFor(3000);
+    assert.equal(await activity.getByText('gateway:fixture · activity-fixture-350', { exact: true }).count(), 0);
+    await resume.click();
+    await activity.getByText('gateway:fixture · activity-fixture-350', { exact: true }).waitFor();
+    check('Resuming activity shows the current live page',
+      await activity.getByText('gateway:fixture · activity-fixture-1', { exact: true }).count() === 0);
     check('Rust graph links blocked tools to exact-route activity and version history', true);
     check('Rust harness UI configures, approves, blocks, unblocks, and disconnects a live MCP session', true);
   } finally {
