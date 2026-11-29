@@ -7,6 +7,7 @@ use serde_json::{json, Map, Number, Value};
 
 const DRAFT_7: &str = "http://json-schema.org/draft-07/schema";
 const DRAFT_2020: &str = "https://json-schema.org/draft/2020-12/schema";
+const DEFINITION_KEYS: &[&str] = &["$defs", "definitions"];
 const TYPES: &[&str] = &[
     "null", "boolean", "object", "array", "number", "integer", "string",
 ];
@@ -58,6 +59,11 @@ fn contract(schema: &Value) -> Option<Value> {
         return None;
     }
     let root = schema.as_object()?;
+    for key in DEFINITION_KEYS {
+        if let Some(definitions) = root.get(*key) {
+            definitions.as_object()?;
+        }
+    }
     let mut budget = Budget {
         nodes: MAX_SCHEMA_NODES,
         branches: MAX_BRANCHES,
@@ -73,7 +79,7 @@ struct Budget {
 }
 
 fn definition<'a>(root: &'a Map<String, Value>, reference: &str) -> Option<&'a Value> {
-    ["$defs", "definitions"].iter().find_map(|container| {
+    DEFINITION_KEYS.iter().find_map(|container| {
         let name = reference
             .strip_prefix("#/")?
             .strip_prefix(container)?
@@ -112,7 +118,11 @@ fn expand_node(
         let expanded = expanded?;
         let siblings = fields
             .iter()
-            .filter(|(key, _)| *key != "$ref")
+            .filter(|(key, _)| {
+                let key = key.as_str();
+                key != "$ref"
+                    && !(depth == 0 && (key == "$schema" || DEFINITION_KEYS.contains(&key)))
+            })
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect::<Map<_, _>>();
         if siblings
@@ -129,7 +139,6 @@ fn expand_node(
         match key.as_str() {
             "$defs" | "definitions" if depth == 0 => {
                 // Reachable only through `$ref`, which is inlined above.
-                value.as_object()?;
             }
             "format" | "contentEncoding" | "contentMediaType" => {
                 value.as_str()?;
@@ -757,6 +766,24 @@ mod tests {
             "properties": {"v": {"$ref": "#/$defs/S", "maxLength": 2}}});
         assert!(valid(&combined, &json!({"v": "ab"})));
         assert!(!valid(&combined, &json!({"v": "abc"})));
+    }
+
+    #[test]
+    fn root_reference_uses_the_root_definitions() {
+        let mut schema = json!({
+            "$schema": DRAFT_2020,
+            "$ref": "#/$defs/Query",
+            "$defs": {"Query": {"type": "object", "required": ["query"]}}
+        });
+        assert!(supports(&schema));
+        assert!(valid(&schema, &json!({"query": "books"})));
+        assert!(!valid(&schema, &json!({})));
+        assert!(valid(&schema, &json!({"query": "books", "limit": 1})));
+
+        schema["maxProperties"] = json!(1);
+        assert!(supports(&schema));
+        assert!(valid(&schema, &json!({"query": "books"})));
+        assert!(!valid(&schema, &json!({"query": "books", "limit": 1})));
     }
 
     #[test]

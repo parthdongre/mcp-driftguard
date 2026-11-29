@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -67,18 +68,17 @@ class _GitHistoryBase:
         if not self.paths:
             raise ValueError("At least one path is required")
 
-    def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[bytes]:
         return subprocess.run(
             ["git", "-C", str(self.repository_path), *args],
             check=check,
             capture_output=True,
-            text=True,
             timeout=GIT_TIMEOUT_SECONDS,
         )
 
     def commits(self) -> list[str]:
         result = self._git("rev-list", "--reverse", "HEAD", "--", *self.paths)
-        return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        return result.stdout.decode("ascii").split()
 
     def _followed_history(self, path: str) -> list[tuple[str, str]]:
         """Return oldest-first `(commit_sha, blob_path)` entries while following renames."""
@@ -89,6 +89,7 @@ class _GitHistoryBase:
             "--follow",
             f"--format={marker}%H",
             "--name-status",
+            "-z",
             "--diff-filter=AMR",
             "HEAD",
             "--",
@@ -99,34 +100,20 @@ class _GitHistoryBase:
             return []
 
         current_path = path
-        current_sha: str | None = None
-        status_lines: list[str] = []
+        commit_prefix = marker.encode("ascii")
         newest_first: list[tuple[str, str]] = []
-
-        def flush() -> None:
-            nonlocal current_path, current_sha, status_lines
-            if current_sha is None:
-                return
-            newest_first.append((current_sha, current_path))
-            for status_line in status_lines:
-                parts = status_line.split("\t")
-                if len(parts) != 3 or not parts[0].startswith("R"):
-                    continue
-                old_path, new_path = parts[1], parts[2]
-                if new_path == current_path:
-                    current_path = old_path
-                    break
-            current_sha = None
-            status_lines = []
-
-        for raw_line in result.stdout.splitlines():
-            line = raw_line.strip()
-            if line.startswith(marker):
-                flush()
-                current_sha = line.removeprefix(marker)
-            elif line and current_sha is not None:
-                status_lines.append(line)
-        flush()
+        # With -z, Git emits raw paths. Read path fields verbatim, including whitespace.
+        fields = iter(result.stdout.split(b"\0"))
+        for field in fields:
+            if field.startswith(commit_prefix):
+                sha = field.removeprefix(commit_prefix).decode("ascii")
+                newest_first.append((sha, current_path))
+            elif field:
+                old_path = os.fsdecode(next(fields))
+                if field.lstrip(b"\n").startswith(b"R"):
+                    new_path = os.fsdecode(next(fields))
+                    if new_path == current_path:
+                        current_path = old_path
         newest_first.reverse()
         return newest_first
 
@@ -134,18 +121,13 @@ class _GitHistoryBase:
         result = self._git("show", "-s", "--format=%cI", commit_sha, check=False)
         if result.returncode != 0:
             return None
-        value = result.stdout.strip()
+        value = result.stdout.decode("ascii").strip()
         return value or None
 
     def _file_at_commit(self, commit_sha: str, path: str) -> str | None:
         # Blob bytes are decoded explicitly: a non-UTF-8 historical file is skipped
         # instead of aborting the whole mining run (or using the locale encoding).
-        result = subprocess.run(
-            ["git", "-C", str(self.repository_path), "show", f"{commit_sha}:{path}"],
-            check=False,
-            capture_output=True,
-            timeout=GIT_TIMEOUT_SECONDS,
-        )
+        result = self._git("show", f"{commit_sha}:{path}", check=False)
         if result.returncode != 0:
             return None
         try:

@@ -56,6 +56,10 @@ def _expand(schema: Any) -> Any:
     if not isinstance(schema, dict):
         raise _Unsupported
     root = schema
+    if any(key in root and not isinstance(root[key], dict) for key in DEFINITIONS):
+        raise _Unsupported
+    if '$schema' in root and not isinstance(root['$schema'], str):
+        raise _Unsupported
     budget = {'nodes': 0, 'branches': 0}
 
     def walk(node: Any, depth: int, active: tuple[str, ...]) -> Any:
@@ -71,7 +75,10 @@ def _expand(schema: Any) -> Any:
             if reference in active:
                 raise _Unsupported  # Recursive definitions are not inlined.
             target = walk(_definition(root, reference), depth + 1, (*active, reference))
-            siblings = {key: value for key, value in node.items() if key != '$ref'}
+            siblings = {
+                key: value for key, value in node.items()
+                if key != '$ref' and not (depth == 0 and key in DEFINITIONS)
+            }
             if not set(siblings) - ANNOTATIONS:
                 return target
             return {'allOf': [target, walk(siblings, depth + 1, active)]}
@@ -83,8 +90,6 @@ def _expand(schema: Any) -> Any:
         result: dict[str, Any] = {}
         for key, value in node.items():
             if key in DEFINITIONS:
-                if not isinstance(value, dict):
-                    raise _Unsupported
                 continue  # Only reachable through $ref, which is inlined above.
             if key == '$schema' and not isinstance(value, str):
                 raise _Unsupported

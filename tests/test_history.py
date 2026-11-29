@@ -103,6 +103,30 @@ def test_git_history_miner_follows_file_renames_without_breaking_lineage(tmp_pat
     assert pairs[0][1].tool["description"] == "Search files and symbols."
 
 
+def test_git_history_miner_follows_renames_with_unicode_paths(tmp_path):
+    repo = tmp_path / "repo"
+    initialize_repo(repo)
+    subprocess.run(["git", "config", "core.quotePath", "true"], cwd=repo, check=True)
+
+    old_name = "café tools.json"
+    new_name = "renamed tools.json"
+    (repo / old_name).write_text(json.dumps(manifest("Search files.")), encoding="utf-8")
+    commit(repo, "initial tool manifest")
+    subprocess.run(["git", "mv", old_name, new_name], cwd=repo, check=True)
+    commit(repo, "rename tool manifest")
+    (repo / new_name).write_text(json.dumps(manifest("Search all files.")), encoding="utf-8")
+    commit(repo, "update tool manifest")
+
+    versions = GitManifestHistoryMiner(
+        repo, repository_id="owner/repo", manifest_paths=[new_name]
+    ).mine()
+
+    assert [version.historical_path for version in versions] == [old_name, new_name]
+    assert [version.tool["description"] for version in versions] == [
+        "Search files.", "Search all files."
+    ]
+
+
 def test_git_history_miner_skips_undecodable_or_overly_nested_versions(tmp_path):
     repo = tmp_path / "repo"
     initialize_repo(repo)

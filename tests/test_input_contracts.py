@@ -74,6 +74,20 @@ def test_ref_siblings_with_constraints_are_combined():
     assert not valid_arguments(schema, {"v": 1})
 
 
+@pytest.mark.parametrize("siblings", [{}, {"maxProperties": 1}])
+def test_root_reference_uses_the_root_definitions(siblings):
+    schema = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$ref": "#/$defs/Query",
+        "$defs": {"Query": {"type": "object", "required": ["query"]}},
+        **siblings,
+    }
+    assert supported_input_schema(schema)
+    assert valid_arguments(schema, {"query": "books"})
+    assert not valid_arguments(schema, {})
+    assert valid_arguments(schema, {"query": "books", "limit": 1}) is (not siblings)
+
+
 @pytest.mark.parametrize("schema", [
     {"$ref": "https://example.invalid/remote"},
     {"$ref": "#/$defs/missing", "$defs": {}},
